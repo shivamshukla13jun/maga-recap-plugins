@@ -13,7 +13,7 @@
     ["daily", "Post one a day", "The first at the time below after the video goes up, then one each day. Recap Studio has to be open then (or it posts it the next time it is)."]];
   const AUDIT = "Until your Google project passes YouTube's API audit, YouTube keeps videos posted through it private, " +
     "whatever you pick here.";
-  const GUIDE = "https://github.com/iEatNoodlez/RecapStudio-Plugins/wiki/Connecting-your-YouTube-channel";
+  const GUIDE = "https://github.com/shivamshukla13jun/maga-recap-plugins/wiki/Connecting-your-YouTube-channel";
   const MORE_NEEDED = "Subtitles and playlists need Also allow playlists and subtitles (Settings → YouTube), then connecting again.";
   const card = (title, chip, ...kids) => el("section", { class: "pk-card" }, el("h3", {}, title, chip), ...kids.filter(Boolean));
   const chip = (text, tone = "") => text ? el("span", { class: `side-chip ${tone}` }, text) : null;
@@ -130,11 +130,18 @@
     const tags = el("input", { value: a.settings.tags, placeholder: "manga recap, manhwa, …", onchange: async (e) => {
       account = await api(`${BASE}/settings`, { method: "PUT", json: { settings: { tags: e.target.value } } });
     } });
+    // the copyright note is the app's own saved setting, reused at the end of every description
+    const disclaimer = el("textarea", { rows: 7 });
+    api("/api/settings").then((s) => { disclaimer.value = s.youtube_disclaimer || ""; });
+    disclaimer.addEventListener("change", async () => {
+      try { await api("/api/settings", { method: "PUT", json: { youtube_disclaimer: disclaimer.value } }); }
+      catch (e) { error.textContent = e.message; }
+    });
     const waiting = a.connect.state === "waiting";
     const tone = a.channel ? "ok" : waiting ? "on" : a.connect.state === "error" ? "bad" : "";
     box.replaceChildren(...[
       el("span", { class: "hint" }, "Posts a project's video and Shorts to your channel through YouTube's own API, from Publish " +
-        "(Post to YouTube…) or each time a project's video is made, when it says so."),
+        "(Post to YouTube…). Nothing uploads by itself: the post always waits for your preview and Confirm."),
       card("Your Google OAuth client", chip(a.client ? "set" : "needed", a.client ? "ok" : "warn"),
         el("span", { class: "hint" }, "Google lets a program post to your channel only through an OAuth client of your own, made once, for free:"),
         el("ol", { class: "pk-steps" },
@@ -172,10 +179,15 @@
       error,
       card("What's posted with each video", null,
         el("span", { class: "hint warn" }, AUDIT + " YouTube also allows a Google project about 6 uploads a day: the rest go up the next day."),
-        tpl("description", "Description ({title}, {series}, {chapters}: its YouTube chapter list, {part})", 3),
+        tpl("description", "Description ({description}: the one at Publish — the saved series text first, then the episode's, with its chapter timestamps; also {title}, {series}, {chapters}, {part}). " +
+          "The copyright note is always added at its end.", 3),
         tpl("shorts_description", "A Short's description", 2),
         el("div", { class: "pk-fields" }, el("label", { class: "pk-field" }, "Category", category),
-          el("label", { class: "pk-field" }, "Tags (comma-separated)", tags)))].filter(Boolean));
+          el("label", { class: "pk-field" }, "Your channel's tags, after the video's own (comma-separated)", tags))),
+      card("Copyright disclaimer", null,
+        el("span", { class: "hint" }, "Kept apart from the description and added at the very end of every video's description " +
+          "(after the hashtags). Saved once here, reused on all uploads; edit it whenever needed — empty uses the built-in fair-use note."),
+        disclaimer)].filter(Boolean));
   }
 
   // ---- New project: a Posting section ----
@@ -189,7 +201,8 @@
     const s = state.settings || {};
     const draw = () => state.redraw();
     const WHEN = [["off", "Don't post it", "Post to YouTube… at Publish posts it when you say."],
-      ["auto", "Post it to YouTube", "As soon as Make the recap (or Render video) finishes it."]];
+      ["auto", "Tell me when it's ready to post", "As soon as Make the recap (or Render video) finishes, Post to YouTube… " +
+        "shows it ready for you — nothing uploads by itself: you always see the post's preview and confirm it."]];
     body.append(...[
       el("span", { class: "field-head" }, "When its video is made"),
       pills("yt-when", WHEN, nc.when, (v) => { nc.when = v; draw(); }, "np-pills"),
@@ -226,7 +239,7 @@
   dlg.append(el("form", { method: "dialog", class: "import-form", novalidate: true },
     el("div", { class: "setup-head" }, el("h2", {}, "Post to YouTube")), body, actions));
   document.body.append(dlg);
-  let st = null, c = null, again = false, lists = null;
+  let st = null, c = null, again = false, lists = null, pv = null;
   const STATE = { posted: "Posted", changed: "Made again since it was posted", new: "Not posted yet",
                   due: "Goes up", waiting: "After the video" };
   const stateTone = (it) => it.state === "posted" ? "ok" : it.state === "changed" || it.state === "due" ? "warn" : "";
@@ -238,21 +251,38 @@
     try { st = await api(`${BASE}/projects/${p.id}`); } catch (e) { return R.notify(e.message); }
     c = { ...st.choice };
     again = false;
+    pv = null;
     await loadAccount();
     drawPost();
     dlg.showModal();
     if (st.channel && lists === null) {  // the channel's playlists, for the choice
       try { lists = (await api(`${BASE}/playlists`)).playlists; } catch { lists = []; }
-      if (dlg.open) drawPost();
+      if (dlg.open && !pv) drawPost();
     }
-  }, { title: "Post this project's video (and its Shorts) to your YouTube channel" });
+  }, { title: "Post this project's video (and its Shorts) to your YouTube channel — after its preview" });
+
+  const save = async () => {  // the project's choices; the series text is the app's own field
+    st = await api(`${BASE}/projects/${R.current().id}`, { method: "PUT", json: { choice: c } });
+  };
 
   function drawPost() {
     const p = R.current(), draw = drawPost;
+    pv = null;
     const changed = st.items.some((it) => it.state === "changed");
     const title = el("input", { value: c.title, placeholder: st.title, oninput: (e) => { c.title = e.target.value; } });
     const desc = el("textarea", { rows: 3, placeholder: `${st.settings.description} (from Settings → YouTube)`, oninput: (e) => { c.description = e.target.value; } });
     desc.value = c.description;
+    const series = el("textarea", { rows: 2, value: st.series_desc || "",
+      placeholder: "The series' intro — the first block of every video's description (saved at Publish too)",
+      onchange: async (e) => {
+        try {
+          await api(`/api/projects/${p.id}/youtube`, { method: "PATCH", json: { series_desc: e.target.value } });
+          st.series_desc = e.target.value;
+        } catch (err) { R.notify(err.message); }
+      } });
+    const tags = el("input", { value: c.tags || "",
+      placeholder: "Empty: the video's own tags, then your channel's — text here replaces them for this upload",
+      oninput: (e) => { c.tags = e.target.value; } });
     const at = el("input", { type: "datetime-local", value: c.publish_at, disabled: c.privacy !== "private",
       oninput: (e) => { c.publish_at = e.target.value; } });
     const item = (it) => el("div", { class: "pk-item" },
@@ -262,6 +292,7 @@
         : `${STATE[it.state]}${it.due ? ` ${it.due}` : ""}`));
     body.replaceChildren(el("div", { class: "setup-page" }, ...[
       el("span", { class: st.channel ? "hint" : "hint warn" }, st.channel ? `To ${st.channel}.` : "No channel is connected: Settings → YouTube."),
+      st.ready ? el("span", { class: "hint warn" }, "Its video was made and is ready: review the preview, then confirm it to post.") : null,
       st.blocked_until ? el("span", { class: "hint warn" }, `YouTube's daily limit is used up: posting carries on after ${st.blocked_until}.`) : null,
       el("div", { class: "pk-cols" },
         el("div", { class: "pk-col" },
@@ -270,7 +301,9 @@
               : el("span", { class: "pk-empty" }, "No video yet: Make the recap renders it.")),
           card("Title and description", null,
             el("label", { class: "pk-field" }, "Title", title),
-            el("label", { class: "pk-field" }, "Description", desc))),
+            el("label", { class: "pk-field" }, "Series description", series),
+            el("label", { class: "pk-field" }, "Description", desc),
+            el("label", { class: "pk-field" }, "Tags", tags))),
         el("div", { class: "pk-col" },
           card("Who sees it", null,
             pills("yt-privacy2", PRIVACY, c.privacy, (v) => { c.privacy = v; if (v !== "private") c.publish_at = ""; draw(); }),
@@ -280,10 +313,9 @@
           card("Its Shorts", null, ...shortsChoice(c, st.portrait, !!Number((p.settings || {}).shorts), draw)),
           card("Also", null, ...extras(c, lists, draw),
             el("label", { class: "check" }, el("input", { type: "checkbox", checked: c.when === "auto",
-              onchange: (e) => { c.when = e.target.checked ? "auto" : "off"; } }), " Post it by itself each time its video is made"),
+              onchange: (e) => { c.when = e.target.checked ? "auto" : "off"; } }), " Mark it ready when its video is made (nothing uploads by itself — you always confirm it)"),
             changed ? el("label", { class: "check" }, el("input", { type: "checkbox", checked: again, onchange: (e) => { again = e.target.checked; } }),
               " Also post again what was made again since it was posted") : null)))].filter(Boolean)));
-    const save = async () => { st = await api(`${BASE}/projects/${p.id}`, { method: "PUT", json: { choice: c } }); };
     actions.replaceChildren(el("button", { value: "cancel", class: "ghost", formnovalidate: true }, "Close"), el("span", { class: "grow" }),
       el("button", { type: "button", class: "ghost", onclick: async () => {
         try { await save(); dlg.close(); } catch (e) { R.notify(e.message); }
@@ -291,10 +323,63 @@
       el("button", { type: "button", class: "primary", disabled: !st.channel || !st.items.length, onclick: async () => {
         try {
           await save();
+          pv = await api(`${BASE}/projects/${p.id}/preview`, { method: "POST", json: { choice: c } });
+        } catch (e) { return R.notify(e.message, "No preview"); }
+        drawPreview();
+      } }, "Review the post →"));
+  }
+
+  // the post as YouTube will take it — approve it, or go back and change it. Nothing uploads until Confirm.
+  function drawPreview() {
+    const p = R.current();
+    const first = pv.items[0];
+    const title = el("input", { value: c.title || st.title, maxlength: 100,
+      oninput: (e) => { c.title = e.target.value; } });
+    const desc = el("textarea", { rows: 8, oninput: (e) => { c.description = e.target.value; } });
+    desc.value = first ? first.description : "";
+    const tags = el("input", { value: first ? (first.tags || []).join(", ") : "",
+      oninput: (e) => { c.tags = e.target.value; } });
+    const at = el("input", { type: "datetime-local", value: c.publish_at, disabled: c.privacy !== "private",
+      oninput: (e) => { c.publish_at = e.target.value; } });
+    const room = pv.limits && pv.limits[0];
+    const postCard = (it, k) => el("div", { class: "yt-preview" },
+      pv.thumbnail ? el("img", { class: "yt-pv-thumb", src: pv.thumbnail, alt: "thumbnail" })
+                   : el("div", { class: "yt-pv-thumb yt-pv-none" }, "No thumbnail"),
+      el("div", { class: "yt-pv-body" },
+        el("div", { class: "yt-pv-title" }, it.title),
+        el("div", { class: "yt-pv-meta" }, `${st.channel || "your channel"} · ${it.kind === "short" ? "Short" : "Video"} · ${c.privacy}` +
+          (c.publish_at && c.privacy === "private" ? `, public ${c.publish_at.replace("T", " ")}` : "")),
+        k === 0 ? null : el("details", {}, el("summary", {}, "Its description"), el("pre", { class: "yt-pv-desc" }, it.description))));
+    body.replaceChildren(el("div", { class: "setup-page" }, ...[
+      el("span", { class: "hint" }, `This is what goes to ${st.channel || "your channel"} — check it all, then Confirm, or go back.`),
+      st.blocked_until ? el("span", { class: "hint warn" }, `YouTube's daily limit is used up: it would go up after ${st.blocked_until}.`) : null,
+      postCard(first, 0),
+      pv.items.length > 1 ? el("details", { class: "yt-pv-more" },
+        el("summary", {}, `${pv.items.length - 1} more to post (parts and Shorts — the same description text, with their own chapter times)`),
+        ...pv.items.slice(1).map(postCard)) : null,
+      el("div", { class: "pk-cols" },
+        el("div", { class: "pk-col" },
+          card("Title", null, el("label", { class: "pk-field" }, "Shown under the video", title),
+            el("span", { class: "hint" }, room ? `Title ${room.title[0]}/${room.title[1]} characters.` : "")),
+          card("Description", null,
+            el("label", { class: "pk-field" }, "As it will be posted — series text first, then the episode's, hashtags and the copyright note", desc),
+            el("span", { class: "hint" }, room ? `Description ${room.description[0]}/${room.description[1]} bytes.` : ""))),
+        el("div", { class: "pk-col" },
+          card("Tags", null, el("label", { class: "pk-field" }, "Comma-separated, as YouTube's box takes them", tags),
+            el("span", { class: "hint" }, room ? `Tags ${room.tags[0]}/${room.tags[1]} characters.` : "")),
+          card("Who sees it", null,
+            pills("yt-privacy3", PRIVACY, c.privacy, (v) => { c.privacy = v; if (v !== "private") c.publish_at = ""; drawPreview(); }),
+            c.privacy === "private" ? el("label", { class: "pk-line" }, "Make it public at", at) : null,
+            el("span", { class: "hint" }, AUDIT))))].filter(Boolean)));
+    actions.replaceChildren(el("button", { type: "button", class: "ghost", onclick: drawPost }, "← Back and change"),
+      el("span", { class: "grow" }),
+      el("button", { type: "button", class: "primary", onclick: async () => {
+        try {
+          await save();
           await api(`${BASE}/projects/${p.id}/post`, { method: "POST", json: { again } });
         } catch (e) { return R.notify(e.message, "Not posted"); }
         dlg.close();
         R.reload();
-      } }, "Post now"));
+      } }, `Confirm and post${pv.items.length > 1 ? ` ${pv.items.length} videos` : ""}`));
   }
 })();

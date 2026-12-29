@@ -1,5 +1,6 @@
 """Post to YouTube, a Recap Studio feature plugin: a project's video, and its Shorts if you like, posted to your channel
-through YouTube's own API, when the video is made or when you say.
+through YouTube's own API — always after you see and confirm the full post's preview (title, description, thumbnail,
+tags, visibility); a project can only ask to be marked ready when its video is made, nothing uploads by itself.
 
 Google lets a program upload to a channel only through an OAuth client of its own, so each member makes one (a free
 Google Cloud project with the YouTube Data API; Settings → YouTube says how) and connects their channel once. The
@@ -10,14 +11,20 @@ not the member's computer: their browser then shows the address it couldn't open
 videos uploaded through it private.
 
 What's posted, per project:
-- each part of the video, with the project's YouTube title ("(Part 2)" when there are parts), a description from the
-  template with its YouTube chapter list, and its thumbnail;
+- each part of the video, with the project's YouTube title ("(Part 2)" when there are parts), its description —
+  the saved series text first, then the episode's from Publish with its chapter timestamps (in the template) —
+  its tags and its thumbnail; every description ends with the saved copyright note, within YouTube's limits
+  (recap/youtube.py: fit_description, fit_tags, full_description, disclaimer);
 - its Shorts, all at once or one a day at a time you choose (portrait projects only: YouTube takes a landscape video as
   an ordinary one).
 A file posted once isn't posted again (posted.json), unless it was made again since and you ask. Posting runs as a job
 ("Posting to YouTube") with progress, Pause and Cancel; uploads go up in pieces and a broken one carries on where it
 stopped. When YouTube's daily quota is used up (about 6 uploads a day for a Google project), the rest go up the next
 day.
+
+It also gives Publish -> Search packaging what YouTube's search shows now (evidence): the videos found for the series
+and its kind, how fast they gather views, and their tags and hashtags. That's 3 of the 100 searches a day YouTube
+allows a Google project, kept six hours.
 
 The Google addresses can be pointed elsewhere for tests (RECAP_YT_AUTH, RECAP_YT_TOKEN, RECAP_YT_API).
 """
@@ -39,7 +46,7 @@ from pathlib import Path
 import requests
 from fastapi import Body, HTTPException
 
-from recap import pipeline, store
+from recap import pipeline, store, youtube
 
 AUTH_URL = os.environ.get("RECAP_YT_AUTH") or "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = os.environ.get("RECAP_YT_TOKEN") or "https://oauth2.googleapis.com/token"
@@ -57,10 +64,11 @@ HINTS = {  # YouTube's reasons that need you to do something, in plain words
                              "is on (a channel on a Brand Account: pick the Brand Account), or make the channel on youtube.com",
     "accessNotConfigured": NO_API, "SERVICE_DISABLED": NO_API,
     "insufficientPermissions": FEWER, "ACCESS_TOKEN_SCOPE_INSUFFICIENT": FEWER}
-TITLE, DESCRIPTION = 100, 5000  # YouTube's limits (characters; the description's is in bytes)
+TITLE = 100  # YouTube's limit, in characters
 DEFAULT_CHOICE = {"when": "off", "privacy": "private", "shorts": "none", "daily_at": "18:00", "title": "",
-                  "description": "", "publish_at": "", "subtitles": False, "playlist": "", "playlist_shorts": False}
-DEFAULT_SETTINGS = {"description": "{chapters}", "shorts_description": "{title}\n\n#Shorts", "category": "1",
+                  "description": "", "tags": "", "publish_at": "", "subtitles": False, "playlist": "",
+                  "playlist_shorts": False}
+DEFAULT_SETTINGS = {"description": "{description}", "shorts_description": "{title}\n\n#Shorts", "category": "1",
                     "tags": "", "more": ""}  # more: "yes" asks for the wider permission (playlists, subtitles)
 _lock = threading.Lock()
 _session = requests.Session()
@@ -118,7 +126,10 @@ def _write(name: str, data) -> None:
 
 
 def _settings() -> dict:
-    return {**DEFAULT_SETTINGS, **_read("settings.json", {})}
+    s = {**DEFAULT_SETTINGS, **_read("settings.json", {})}
+    if s["description"].strip() == "{chapters}":  # (the default before 1.3.0, which left the description out)
+        s["description"] = DEFAULT_SETTINGS["description"]
+    return s
 
 
 def _choice(pid: str) -> dict:
@@ -336,14 +347,11 @@ def _fit(title: str, suffix: str = "") -> str:
     return title + suffix
 
 
-def _text(template: str, **fields) -> str:
+def _text(template: str, settings: dict, **fields) -> str:
     out = template
     for k, v in fields.items():
         out = out.replace("{" + k + "}", v)
-    out = re.sub(r"[<>]", "", out).strip()
-    while len(out.encode("utf-8")) > DESCRIPTION:
-        out = out[:-50]
-    return out
+    return youtube.fit_description(out, settings)
 
 
 def plan(p: dict, choice: dict) -> list[dict]:
@@ -352,6 +360,9 @@ def plan(p: dict, choice: dict) -> list[dict]:
     parts = [x for x in ((p.get("output") or {}).get("parts") or []) if (d / x["video"]).is_file()]
     title = (choice.get("title") or (p.get("youtube") or {}).get("title") or p["name"]).strip()
     s = _settings()
+    yt = p.get("youtube") or {}
+    tags = youtube.fit_tags(str(choice.get("tags") or "").split(",")) \
+        or youtube.fit_tags([*(yt.get("tags") or []), *s["tags"].split(",")])
     out = []
     for n, part in enumerate(parts, 1):
         chapters = ""
@@ -359,8 +370,11 @@ def plan(p: dict, choice: dict) -> list[dict]:
             chapters = (d / part["chapters"]).read_text(encoding="utf-8").strip()
         name = _fit(title, f" (Part {n})" if len(parts) > 1 else "")
         out.append({"file": part["video"], "kind": "video", "title": name, "thumbnail": True, "srt": part.get("srt"),
-                    "description": _text(choice.get("description") or s["description"], title=name, series=p["name"],
-                                         chapters=chapters, part=str(n))})
+                    "tags": tags,
+                    "description": _text(choice.get("description") or s["description"], p["settings"],
+                                         title=name, series=p["name"],
+                                         chapters=chapters, part=str(n),
+                                         description=youtube.with_chapters(youtube.full_description(p), chapters))})
     if choice["shorts"] != "none" and p["settings"].get("orientation") == "portrait":
         k = 0
         for part in parts:
@@ -368,9 +382,9 @@ def plan(p: dict, choice: dict) -> list[dict]:
             for f in sorted((video.parent / "shorts").glob(f"{glob_escape(video.stem)} - Short *.mp4")):
                 k += 1
                 name = _fit(title, f" (Part {k})")
-                out.append({"file": f.relative_to(d).as_posix(), "kind": "short", "n": k, "title": name,
-                            "description": _text(s["shorts_description"], title=name, series=p["name"], chapters="",
-                                                 part=str(k))})
+                out.append({"file": f.relative_to(d).as_posix(), "kind": "short", "n": k, "title": name, "tags": tags,
+                            "description": _text(s["shorts_description"], p["settings"], title=name, series=p["name"],
+                                                 chapters="", description="", part=str(k))})
     return out
 
 
@@ -413,13 +427,92 @@ def status(pid: str) -> dict:
     token = _read("token.json", {})
     return {"choice": choice, "items": items, "portrait": p["settings"].get("orientation") == "portrait",
             "title": ((p.get("youtube") or {}).get("title") or p["name"]).strip(),
+            "series_desc": (p.get("series_desc") or "").strip(),
             "channel": (token.get("channel") or {}).get("title") if token.get("refresh_token") else None,
+            "ready": bool(_read("ready.json", {}).get(pid)),
             "blocked_until": _blocked_until(), "settings": _settings(), "more": _more()}
 
 
 def _blocked_until() -> str | None:
     until = _read("quota.json", {}).get("until", 0)
     return datetime.fromtimestamp(until).strftime("%d %b %H:%M") if until > time.time() else None
+
+
+# ---- what YouTube's search shows now (Publish -> Search packaging) ---------------------------------------------------
+
+EVIDENCE_KEEP = 6 * 3600
+_evidence: dict = {}  # (channel, queries): (time, what was found)
+
+
+def _get(path: str, **params) -> dict:
+    r = _session.get(f"{API}/youtube/v3/{path}", params=params, headers=_auth(), timeout=30)
+    _check_reply(r)
+    return r.json()
+
+
+def _line(text, most: int) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()[:most]
+
+
+def _top(videos: list[dict], key: str, most: int) -> str:
+    """The words the videos carry under key, by the views a day of the videos that carry them; those on two or more."""
+    score, seen = {}, {}
+    for v in videos:
+        for w in {x.lower() for x in v[key]}:
+            score[w], seen[w] = score.get(w, 0) + v["pace"], seen.get(w, 0) + 1
+    best = sorted((w for w in score if seen[w] > 1), key=lambda w: -score[w])[:most]
+    return ", ".join(f"{w} ({seen[w]})" for w in best) or "(none shared)"
+
+
+def evidence(p: dict) -> dict | None:
+    """The videos YouTube finds for the series and its kind of recap, fastest first, with the tags and hashtags they
+    share: {"text", "videos", "queries"}. None when no channel is connected."""
+    token = _read("token.json", {})
+    if not token.get("refresh_token"):
+        return None
+    s, code = p["settings"], youtube.language_code(p["settings"])
+    lang = re.split(r"[\s(]", (s.get("narration_language") or "English").strip())[0]
+    comic = "manhwa" if s.get("layout") == "webtoon" else "manga"
+    now = datetime.now(timezone.utc)
+    recent = (now - timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    asks = [(f"{p['name']} recap", {}), (f"{p['name']} {lang}", {}),
+            (f"{comic} recap in {lang}", {"order": "viewCount", "publishedAfter": recent,
+                                               "videoDuration": "long"})]  # (not Shorts, which drown out recaps)
+    queries = [q for q, _ in asks]
+    key = ((token.get("channel") or {}).get("id"), *queries)
+    kept = _evidence.get(key)
+    if kept and time.time() - kept[0] < EVIDENCE_KEEP:
+        return kept[1]
+    found: dict = {}  # video id: the searches it's in
+    for q, more in asks:
+        for x in _get("search", part="snippet", type="video", q=q, maxResults=20, safeSearch="moderate",
+                      **({"relevanceLanguage": code} if code else {}), **more).get("items") or []:
+            if (x.get("id") or {}).get("videoId"):
+                found.setdefault(x["id"]["videoId"], []).append(q)
+    ids, videos = list(found), []
+    for k in range(0, len(ids), 50):
+        for x in _get("videos", part="snippet,statistics", id=",".join(ids[k:k + 50])).get("items") or []:
+            sn = x["snippet"]
+            views = int((x.get("statistics") or {}).get("viewCount") or 0)
+            age = max(1, (now - datetime.fromisoformat(sn["publishedAt"].replace("Z", "+00:00"))).days)
+            desc = sn.get("description") or ""
+            videos.append({"title": _line(sn.get("title"), 100), "views": views, "age": age, "pace": views / age,
+                           "start": _line(desc, 160), "tags": [_line(t, 60) for t in sn.get("tags") or []],
+                           "hashtags": re.findall(r"(?<!\S)#[^\s#]{2,40}", f"{sn.get('title')} {desc}"),
+                           "for": found.get(x["id"], [])})
+    if not videos:
+        return None
+    videos.sort(key=lambda v: -v["pace"])
+    lines = []
+    for q in queries:  # each search's own, so the kind's biggest don't push the series' out
+        lines += [f"Found for '{q}', the fastest first (views a day since posted):"]
+        lines += [f"- {v['title']} | {round(v['pace'])} a day, {v['views']} views in {v['age']} days | description "
+                  f"starts: {v['start']}" for v in [v for v in videos if q in v["for"]][:8]] + [""]
+    text = "\n".join([*lines, f"Tags they share (how many videos): {_top(videos, 'tags', 40)}",
+                      f"Hashtags they share: {_top(videos, 'hashtags', 15)}"])
+    out = {"text": text, "videos": len(videos), "queries": queries}
+    _evidence[key] = (time.time(), out)
+    return out
 
 
 # ---- uploading ---------------------------------------------------------------------------------------------------------
@@ -515,10 +608,10 @@ def _thumbnail(video_id: str, p: dict) -> str:
     return ""
 
 
-def _subtitles(video_id: str, srt: Path) -> None:
-    """The video's subtitles (the .srt the app made), as its English captions."""
+def _subtitles(video_id: str, srt: Path, language: str) -> None:
+    """The video's subtitles (the .srt the app made), as captions in the narration's language."""
     boundary = secrets.token_hex(16)
-    meta = json.dumps({"snippet": {"videoId": video_id, "language": "en", "name": "", "isDraft": False}})
+    meta = json.dumps({"snippet": {"videoId": video_id, "language": language or "en", "name": "", "isDraft": False}})
     body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n"
             f"--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").encode() + srt.read_bytes() \
         + f"\r\n--{boundary}--\r\n".encode()
@@ -595,6 +688,7 @@ def post(job) -> None:
     if _read("quota.json", {}).get("until", 0) > now:
         job["note"] = f"YouTube's daily limit is used up: the rest go up after {_blocked_until()}"
         return
+    language = youtube.language_code(p["settings"])
     again = bool((job.get("options") or {}).get("again"))
     d, posted, s = store.project_dir(pid), _posted(pid), _settings()
     wants = {"subtitles": bool(choice["subtitles"]), "playlist": bool(choice["playlist"])}
@@ -626,7 +720,7 @@ def post(job) -> None:
                     if at.timestamp() > now:
                         status_["publishAt"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
                 meta = {"snippet": {"title": it["title"], "description": it["description"], "categoryId": s["category"],
-                                    "tags": [t.strip() for t in s["tags"].split(",") if t.strip()][:30]},
+                                    "tags": it["tags"], **({"defaultAudioLanguage": language} if language else {})},
                         "status": status_}
                 vid = _upload(job, d / it["file"], meta, report)["id"]
                 rec = {"video_id": vid, "stamp": _stamp(d / it["file"]), "kind": it["kind"], "title": it["title"],
@@ -634,6 +728,7 @@ def post(job) -> None:
                        "at": datetime.now().strftime("%d %b %H:%M"), "privacy": privacy}
                 _record(pid, it["file"], rec)
                 if it["kind"] == "video":  # (the library's line says "posted to YouTube")
+                    _ready(pid, False)
                     store.update(pid, lambda p, at=rec["at"]: p.setdefault("posted", {}).update({"YouTube": at}))
                 n += 1
                 done_bytes += size
@@ -652,7 +747,7 @@ def post(job) -> None:
                     and it.get("srt") and (d / it["srt"]).is_file()):
                 job["message"] = f"Posting to YouTube: the subtitles of {it['title']}"
                 try:
-                    _subtitles(vid, d / it["srt"])
+                    _subtitles(vid, d / it["srt"], language)
                     rec["subtitles"] = True
                     _record(pid, it["file"], rec)
                     extras += 1
@@ -688,21 +783,31 @@ def post(job) -> None:
 
 # ---- when it posts by itself ---------------------------------------------------------------------------------------
 
+def _ready(pid: str, on: bool) -> None:
+    """A video made that waits for its owner's look: Post to YouTube… shows it ready. Nothing uploads by itself —
+    posting always goes through the preview's Confirm."""
+    with _lock:
+        ready = _read("ready.json", {})
+        if on:
+            ready[pid] = time.time()
+        else:
+            ready.pop(pid, None)
+        _write("ready.json", ready)
+
+
 def _after_job(job: dict) -> None:
-    """When a project's video is made: post it, if the project says so."""
+    """When a project's video is made and it asked to be told (when: "auto"): mark it ready — the post dialog
+    shows it for review and confirmation. It never uploads by itself."""
     if job["status"] != "done" or "video" not in job["steps"]:
         return
     pid = job["project"]
     if _choice(pid)["when"] == "auto" and _read("token.json", {}).get("refresh_token"):
-        try:
-            _plugin.run(pid, "post")
-        except Exception as e:  # (a job started meanwhile: the next look tries again)
-            print("Post to YouTube:", e)
+        _ready(pid, True)
 
 
 def _look() -> None:
-    """Every minute: the Shorts that are due (one a day), and the posting that stopped at the daily quota. Nothing
-    else goes up by itself here: a video only when it's made (_after_job), or when you say."""
+    """Every minute: the Shorts that are due (one a day), and a posting that stopped at the daily quota — both
+    already confirmed by the member. Nothing else goes up by itself: a video only after its preview's Confirm."""
     if not _read("token.json", {}).get("refresh_token") or _read("quota.json", {}).get("until", 0) > time.time():
         return
     pending, schedule, now = _read("pending.json", {}), _read("schedule.json", {}), time.time()
@@ -747,6 +852,7 @@ def setup(plugin):
     plugin.step("post", "Posting to YouTube", post)
     plugin.on("job_done", _after_job)
     plugin.every(60, _look)
+    plugin.packaging_evidence(evidence)
 
     def safely(fn, *args):
         try:
@@ -824,6 +930,23 @@ def setup(plugin):
             choices[pid] = {**DEFAULT_CHOICE, **choices.get(pid, {}), **clean}
             _write("projects.json", choices)
         return status(pid)
+
+    @plugin.router.post("/projects/{pid}/preview")
+    def preview(pid: str, choice: dict = Body({}, embed=True)):
+        """The post as YouTube would take it, for the dialog's preview page: each item's title, description and
+        tags exactly as plan() will send them, the thumbnail that goes up, the channel and YouTube's limits.
+        Nothing is saved or posted here."""
+        p = store.load(pid)
+        c = {**DEFAULT_CHOICE, **_choice(pid), **{k: choice[k] for k in DEFAULT_CHOICE if k in choice}}
+        items = plan(p, c)
+        d = store.project_dir(pid)
+        yt = p.get("youtube") or {}
+        thumb = (yt.get("ai") or {}).get("file") or yt.get("file") or "output/thumbnail.jpg"
+        token = _read("token.json", {})
+        return {"items": items, "series_desc": (p.get("series_desc") or "").strip(),
+                "thumbnail": f"/files/{pid}/{urllib.parse.quote(thumb)}" if (d / thumb).is_file() else None,
+                "channel": (token.get("channel") or {}).get("title") if token.get("refresh_token") else None,
+                "limits": [youtube.limits(it["title"], it["description"], it["tags"]) for it in items]}
 
     @plugin.router.post("/projects/{pid}/post")
     def post_now(pid: str, again: bool = Body(False, embed=True)):

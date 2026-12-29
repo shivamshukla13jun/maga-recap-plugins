@@ -3,3 +3,15 @@
 .yt-guide { font-size: 13px; align-self: flex-start; }
 .yt-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .pk-item .pk-main .tag { flex: none; }
+
+/* the post's preview (drawPreview in plugin.js): laid out like a YouTube watch page */
+.yt-preview { display: flex; gap: 12px; padding: 10px; border: 1px solid var(--line, #d9d9d9); border-radius: 12px; background: var(--panel, #fff); }
+.yt-pv-thumb { width: 240px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; flex: none; background: #111; }
+.yt-pv-none { display: flex; align-items: center; justify-content: center; color: #bbb; font-size: 13px; }
+.yt-pv-body { min-width: 0; }
+.yt-pv-title { font-weight: 600; font-size: 15px; line-height: 1.35; margin-bottom: 4px; }
+.yt-pv-meta { font-size: 12.5px; opacity: .7; margin-bottom: 6px; }
+.yt-pv-desc { font: inherit; font-size: 13px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; margin: 6px 0 0; }
+.yt-pv-more { margin: 8px 0; }
+.yt-pv-more .yt-preview { margin-top: 8px; }
+.yt-pv-more .yt-pv-thumb { width: 140px; }

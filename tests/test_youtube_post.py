@@ -52,6 +52,8 @@ store.update(pid, lambda p: p.update(
     output={"video": "output/recap.mp4", "parts": [{"video": "output/recap.mp4", "srt": "output/recap.srt",
                                                      "chapters": "output/recap - YouTube chapters.txt", "seconds": 673.6}]},
     youtube={"title": "I Made 2x My Salary in ONE Night… Then They Left Me Alone With a Dying Patient | Manga Recap",
+             "description": "कहानी " * 900 + "\nChapter list:\n{chapters}\n\n#manhwa #recap",
+             "tags": ["Black Jack recap", "#manhwa", "manhwa", *(f"a long tag number {k}" for k in range(60))],
              "file": "output/thumbnail.jpg"}))
 
 # ---- the client and connecting ----
@@ -91,8 +93,22 @@ check("what it posts: the video, then three Shorts after it", [(i["kind"], i["st
       == [("video", "new"), ("short", "waiting"), ("short", "waiting"), ("short", "waiting")], items)
 fake_google.CONFIG.update(fail_piece_once=2, expire_after_pieces=None)
 yt._after_job({"status": "done", "steps": ["panels", "video"], "project": pid})  # (as when Make the recap finishes)
-check("posting job ran", until(lambda: (pipeline.latest_for(pid) or {}).get("status") == "done", 60),
+check("a made video is marked ready, never posted by itself", not fake_google.SEEN["uploads"]
+      and json.loads((DATA / "plugin-data" / "youtube-post" / "ready.json").read_text()).get(pid),
+      list((DATA / "plugin-data" / "youtube-post").iterdir()))
+check("and the project's status says so", requests.get(f"{B}/projects/{pid}").json()["ready"] is True)
+r = requests.post(f"{B}/projects/{pid}/preview", json={"choice": {"privacy": "unlisted"}})
+pv = r.json()
+check("the preview is the post as YouTube would take it, nothing sent",
+      r.status_code == 200 and pv["items"][0]["title"].startswith("I Made 2x My Salary")
+      and pv["items"][0]["description"].endswith("corrected or removed.") and pv["thumbnail"]
+      and pv["channel"] == "Test Channel" and pv["limits"][0]["title"][1] == 100
+      and not fake_google.SEEN["uploads"], r.text[:300])
+requests.post(f"{B}/projects/{pid}/post", json={})
+check("confirmed: posting job ran", until(lambda: (pipeline.latest_for(pid) or {}).get("status") == "done", 60),
       pipeline.latest_for(pid))
+check("the ready flag is cleared once it went up", not json.loads(
+    (DATA / "plugin-data" / "youtube-post" / "ready.json").read_text()).get(pid))
 job = pipeline.latest_for(pid)
 up = fake_google.SEEN["uploads"]
 check("one upload: the video", len(up) == 1, len(up))
@@ -100,7 +116,52 @@ m = up[0]["meta"]
 check("whole and exact, through a dropped piece", up[0]["sha"] == hashlib.sha256(video).hexdigest() and fake_google.SEEN["failed_once"])
 check("title, privacy, not for kids", m["snippet"]["title"].startswith("I Made 2x My Salary") and m["status"]["privacyStatus"] == "unlisted"
       and m["status"]["selfDeclaredMadeForKids"] is False, m)
-check("description has the chapter list", "0:00 Ep.01 Night of the Intern" in m["snippet"]["description"], m["snippet"]["description"])
+desc = m["snippet"]["description"]
+check("a description too long: within 5000 bytes, its hashtags and the copyright note whole at its end",
+      len(desc.encode("utf-8")) <= 5000 and desc.startswith("कहानी") and "#manhwa #recap\n\nCopyright notice" in desc
+      and desc.endswith("corrected or removed."), desc[-500:])
+tags = m["snippet"]["tags"]
+check("the project's tags, no # or repeats, within 500 characters", tags[:2] == ["Black Jack recap", "manhwa"]
+      and tags.count("manhwa") == 1 and sum(len(t) + 2 * (" " in t) for t in tags) + len(tags) - 1 <= 500, tags)
+check("the narration's language said", m["snippet"]["defaultAudioLanguage"] == "hi", m["snippet"])
+yt._write("settings.json", {**yt._settings(), "description": "{chapters}"})  # (as 1.2.1 saved it)
+store.update(pid, lambda p: p["youtube"].update(description="Doctors.\n\nChapter list:\n{chapters}\n\n#manhwa"))
+desc = yt.plan(store.load(pid), yt._choice(pid))[0]["description"]
+check("description: the project's, with the chapter times, though 1.2.1's template was saved",
+      desc.startswith("Doctors.\n\nChapter list:\n0:00 Ep.01 Night of the Intern\n\n#manhwa\n\nCopyright notice"), desc)
+
+# ---- what YouTube's search shows, for Search packaging ----
+from recap import seo, youtube  # noqa: E402
+market, problem = seo._evidence(store.load(pid))
+check("search looked at: fastest first, shared tags and hashtags only", market and market["videos"] == 2 and not problem
+      and market["text"].index("Fast Recap") < market["text"].index("Slow Recap")
+      and "manhwa recap (2)" in market["text"] and "only fast" not in market["text"] and "#manhwa (2)" in market["text"], market)
+n = len(fake_google.SEEN["searches"])
+seo._evidence(store.load(pid))
+check("three searches, kept for the next time", n == 3 == len(fake_google.SEEN["searches"]), n)
+yt._evidence.clear()
+fake_google.CONFIG["search_quota"] = True
+check("no searches left: said, not raised", seo._evidence(store.load(pid))[0] is None
+      and "daily limit" in seo._evidence(store.load(pid))[1] and not yt._blocked_until())
+fake_google.CONFIG["search_quota"] = False
+(d / "panels").mkdir(exist_ok=True)
+cv2.imwrite(str(d / "panels" / "p0001.jpg"), np.full((400, 600, 3), 200, np.uint8))
+store.update(pid, lambda p: (p["chapters"] or p["chapters"].append({"id": "c0001", "name": "Chapter 1",
+                                                                    "summary": "An intern survives his first night shift."}),
+                             p["panels"].append({"id": "p1", "file": "p0001.jpg", "chapter": p["chapters"][0]["id"],
+                                                 "narration": "He works his first night shift.", "enabled": True,
+                                                 "text": ""})))
+sent = []
+packed = youtube.suggest(store.load(pid), ask=lambda i, b: sent.append(b) or {
+    "title": "T", "alternatives": ["A", "B", "C"], "pictures": [1],
+    "marks": [{"kind": "label", "picture": 1, "who": "x", "where": "left", "text": "MC"}],
+    "thumbnail_text": "HE WORKS", "description": "D", "tags": ["a b", "a b"],
+    "research": {"title": "T2", "concept": "c", "keywords": ["k"], "hashtags": ["#Black Jack", "manhwa"], "notes": ""}})
+check("one request answers both: the suggestion and the research", packed["title"] == "T"
+      and packed["seo"]["title"] == "T2" and packed["seo"]["market"]["videos"] == 2, packed)
+check("the research gets the market, its hashtags before the copyright note",
+      "Fast Recap" in sent[0][-1]["text"] and packed["seo"]["description"].startswith("D\n\n#BlackJack #manhwa\n\nCopyright notice")
+      and packed["seo"]["tags"] == ["a b"], packed["seo"])
 check("thumbnail set", fake_google.SEEN["thumbs"] and fake_google.SEEN["thumbs"][0]["video"] == up[0]["id"])
 check("job says so", "Posted 1 to YouTube" in job.get("message", ""), job.get("message"))
 st = requests.get(f"{B}/projects/{pid}").json()
@@ -196,7 +257,7 @@ msg = pipeline.latest_for(pid)["message"]
 video_id = fake_google.SEEN["uploads"][-1]["id"]
 caps = fake_google.SEEN["captions"]
 check("subtitles uploaded for the posted video, word for word", len(caps) == 1 and caps[0]["meta"]["snippet"]["videoId"] == video_id
-      and caps[0]["meta"]["snippet"]["language"] == "en" and caps[0]["srt"] == SRT.strip("\n"), caps)
+      and caps[0]["meta"]["snippet"]["language"] == "hi" and caps[0]["srt"] == SRT.strip("\n"), caps)
 made = fake_google.SEEN.get("playlists_made") or []
 check("a playlist named after the series, made once", len(made) == 1 and made[0]["snippet"]["title"] == "Give My Regards to Black Jack", made)
 items = fake_google.SEEN["playlist_items"]

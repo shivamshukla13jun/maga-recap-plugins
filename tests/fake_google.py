@@ -193,6 +193,21 @@ class Handler(BaseHTTPRequestHandler):
                     "errors": [{"reason": "accessNotConfigured"}],
                     "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED"}]}})
             return self._reply(200, {"items": [{"id": "UC-test", "snippet": {"title": "Test Channel"}}]})
+        if url.path == "/youtube/v3/search":
+            if not self._authorized():
+                return
+            if CONFIG.get("search_quota"):
+                return self._reply(403, {"error": {"code": 403, "message": "quota", "errors": [{"reason": "quotaExceeded"}]}})
+            q = urllib.parse.parse_qs(url.query)
+            SEEN.setdefault("searches", []).append({k: v[0] for k, v in q.items()})
+            return self._reply(200, {"items": [{"id": {"videoId": v}} for v in ("slow", "fast")]})
+        if url.path == "/youtube/v3/videos":
+            if not self._authorized():
+                return
+            made = [("slow", "Slow Recap", "100", ["Manhwa Recap", "only slow"]), ("fast", "Fast Recap", "900000", ["manhwa recap", "only fast"])]
+            return self._reply(200, {"items": [{"id": i, "statistics": {"viewCount": n}, "snippet": {
+                "title": t, "publishedAt": "2026-01-01T00:00:00Z", "tags": tags, "description": "Hello\n#manhwa #recap"}}
+                for i, t, n, tags in made]})
         if url.path == "/youtube/v3/playlists":
             if not self._authorized():
                 return
