@@ -15,3 +15,8 @@
 .yt-pv-more { margin: 8px 0; }
 .yt-pv-more .yt-preview { margin-top: 8px; }
 .yt-pv-more .yt-pv-thumb { width: 140px; }
+
+/* the Shorts tab's window: its list of Shorts */
+.yt-shorts { max-height: 420px; overflow-y: auto; }
+.yt-shorts .pk-item { cursor: pointer; }
+.yt-shorts input { flex: none; }

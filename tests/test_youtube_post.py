@@ -89,8 +89,7 @@ r = requests.put(f"{B}/projects/{pid}", json={"choice": {"when": "auto", "privac
 check("choice saved", r.status_code == 200 and r.json()["choice"]["when"] == "auto", r.text)
 check("bad choice refused", requests.put(f"{B}/projects/{pid}", json={"choice": {"privacy": "everyone"}}).status_code == 400)
 items = r.json()["items"]
-check("what it posts: the video, then three Shorts after it", [(i["kind"], i["state"]) for i in items]
-      == [("video", "new"), ("short", "waiting"), ("short", "waiting"), ("short", "waiting")], items)
+check("Publish posts the video only, whatever was chosen for its Shorts", [(i["kind"], i["state"]) for i in items] == [("video", "new")], items)
 fake_google.CONFIG.update(fail_piece_once=2, expire_after_pieces=None)
 yt._after_job({"status": "done", "steps": ["panels", "video"], "project": pid})  # (as when Make the recap finishes)
 check("a made video is marked ready, never posted by itself", not fake_google.SEEN["uploads"]
@@ -165,14 +164,23 @@ check("the research gets the market, its hashtags before the copyright note",
 check("thumbnail set", fake_google.SEEN["thumbs"] and fake_google.SEEN["thumbs"][0]["video"] == up[0]["id"])
 check("job says so", "Posted 1 to YouTube" in job.get("message", ""), job.get("message"))
 st = requests.get(f"{B}/projects/{pid}").json()
-check("video posted with its link; Shorts scheduled from the next 18:00",
-      st["items"][0]["state"] == "posted" and st["items"][0]["url"] == f"https://youtu.be/{up[0]['id']}"
-      and [i["state"] for i in st["items"][1:]] == ["due", "due", "due"] and st["items"][1]["due"].endswith("18:00"), st["items"])
+check("video posted with its link", st["items"][0]["state"] == "posted" and st["items"][0]["url"] == f"https://youtu.be/{up[0]['id']}", st["items"])
+yt._look()
+time.sleep(0.5)
+check("its Shorts don't go up with it, or by themselves", len(up) == 1 and not yt._queue(pid))
+
+# ---- the Shorts tab: one a day ----
+ss = requests.get(f"{B}/projects/{pid}/shorts").json()
+names = [i["file"] for i in ss["items"]]
+check("the Shorts tab lists them", [i["state"] for i in ss["items"]] == ["new"] * 3 and ss["choice"]["shorts_privacy"] == "unlisted", ss)
+check("nothing ticked, or not a Short: refused", all(requests.post(f"{B}/projects/{pid}/shorts/post", json={"files": f}).status_code == 400
+      for f in ([], ["output/recap.mp4"], ["../x"])))
+r = requests.post(f"{B}/projects/{pid}/shorts/post", json={"files": names, "mode": "daily"})
+check("one a day: from the next 18:00, none sent yet", [i["state"] for i in r.json()["items"]] == ["waiting"] * 3
+      and r.json()["items"][0]["due"].endswith("18:00") and len(up) == 1, r.text)
 
 # ---- Shorts one a day: the first comes due ----
-sched = DATA / "plugin-data" / "youtube-post" / "schedule.json"
-first = json.loads(sched.read_text())[pid]
-sched.write_text(json.dumps({pid: time.time() - 60}))  # (as if 18:00 came)
+yt._set_queue(pid, {**yt._queue(pid), "first": time.time() - 3 * 86400})  # (as if 18:00 came, days ago)
 fake_google.CONFIG.update(expire_after_pieces=fake_google.SEEN["pieces"])  # (the sign-in runs out on the next piece)
 yt._look()
 check("first Short posted when due, through an expired sign-in", until(lambda: len(fake_google.SEEN["uploads"]) == 2
@@ -188,16 +196,19 @@ check("a long title without one: cut after a whole word", yt._fit(long, " (Part 
       yt._fit(long, " (Part 2)"))
 yt._look()
 time.sleep(1)
-check("the second waits for its day", len(fake_google.SEEN["uploads"]) == 2)
+check("the second waits for its day, even after days closed", len(fake_google.SEEN["uploads"]) == 2 and yt._queue(pid)["files"] == names[1:]
+      and yt._queue(pid)["first"] > time.time(), yt._queue(pid))
+r = requests.post(f"{B}/projects/{pid}/shorts/stop").json()
+check("stopped: none waiting", r["waiting"] == 0 and [i["state"] for i in r["items"]] == ["posted", "new", "new"], r)
 
 # ---- the daily quota ----
-sched.write_text(json.dumps({pid: time.time() - 3 * 86400}))  # (both left are due)
 fake_google.CONFIG["quota"] = True
-yt._look()
+requests.put(f"{B}/projects/{pid}", json={"choice": {"shorts_title": "Night Shift", "shorts_privacy": "private"}})
+requests.post(f"{B}/projects/{pid}/shorts/post", json={"files": names})  # (all: the one that's up isn't sent again)
 until(lambda: pipeline.latest_for(pid)["status"] == "done", 30)
 qfile = DATA / "plugin-data" / "youtube-post" / "quota.json"
 check("quota used up: stops, says when it carries on", qfile.exists() and "daily limit" in pipeline.latest_for(pid)["message"]
-      and json.loads((DATA / "plugin-data" / "youtube-post" / "pending.json").read_text()).get(pid), pipeline.latest_for(pid)["message"])
+      and yt._queue(pid)["files"] == names[1:] and not yt._read("pending.json", {}), pipeline.latest_for(pid)["message"])
 before = pipeline.latest_for(pid)["id"]
 yt._look()
 time.sleep(1)
@@ -207,7 +218,36 @@ qfile.unlink()  # (the next day)
 yt._look()
 check("the rest go up the next day", until(lambda: len(fake_google.SEEN["uploads"]) == 4 and pipeline.latest_for(pid)["status"] == "done", 30),
       len(fake_google.SEEN["uploads"]))
-check("nothing pending after", not json.loads((DATA / "plugin-data" / "youtube-post" / "pending.json").read_text()))
+sm = fake_google.SEEN["uploads"][-1]["meta"]
+check("with the Shorts' own title and visibility", sm["snippet"]["title"] == "Night Shift (Part 3)" and sm["status"]["privacyStatus"] == "private", sm)
+check("nothing waiting after", not yt._queue(pid))
+yt._set_queue(pid, {"files": names, "mode": "all", "first": 0})
+held, yt._posted = yt._posted, lambda p_: {}
+real, yt._upload = yt._upload, lambda *a: (_ for _ in ()).throw(pipeline.Cancelled())
+try:
+    yt.post_shorts({"project": pid})
+except pipeline.Cancelled:
+    pass
+check("cancelled: it doesn't start again by itself", not yt._queue(pid))
+yt._set_queue(pid, {"files": names, "mode": "all", "first": 0})
+yt._upload = lambda *a: (_ for _ in ()).throw(yt.PostError("no"))
+try:
+    yt.post_shorts({"project": pid})
+except yt.PostError:
+    pass
+check("failed: kept, and tried again later, not every minute", yt._queue(pid)["files"] == names and not yt._due_shorts(pid, time.time())
+      and yt._due_shorts(pid, time.time() + 3700) == names)
+yt._posted, yt._upload = held, real
+yt._set_queue(pid, None)
+yt._record(pid, names[2], {**yt._posted(pid)[names[2]], "stamp": [0, 0]})
+only = yt._read("posted.json", {})
+yt._write("posted.json", {pid: {k: v for k, v in only[pid].items() if k != names[1]}})
+yt._write("schedule.json", {pid: 1})
+yt._old_schedule()
+check("one a day begun by an older version goes on", yt._queue(pid)["files"] == [names[1]] and not yt._read("schedule.json", {}), yt._queue(pid))
+yt._set_queue(pid, None)
+yt._write("posted.json", only)
+check("one made again since says so", [i["state"] for i in requests.get(f"{B}/projects/{pid}/shorts").json()["items"]][2] == "changed")
 
 # ---- posting again, the thumbnail refused, landscape ----
 r = requests.post(f"{B}/projects/{pid}/post", json={})
@@ -224,16 +264,11 @@ until(lambda: pipeline.latest_for(pid)["status"] == "done", 30)
 check("posted again when asked; a refused thumbnail is a note", len(fake_google.SEEN["uploads"]) == 5
       and "thumbnail not set" in pipeline.latest_for(pid)["message"], pipeline.latest_for(pid)["message"])
 store.update(pid, lambda p: (p["settings"].update(orientation="landscape"), p["output"].update(shorts=["output/shorts/recap - Short 01.mp4"])))
-st = requests.get(f"{B}/projects/{pid}").json()
-check("landscape Shorts aren't posted", [i["kind"] for i in st["items"]] == ["video"] and not st["portrait"], st["items"])
+ss = requests.get(f"{B}/projects/{pid}/shorts").json()
+check("landscape Shorts aren't posted", not ss["items"] and ss["landscape"], ss)
 store.update(pid, lambda p: p["output"].update(shorts_portrait=True))
-st = requests.get(f"{B}/projects/{pid}").json()
-check("a landscape video's portrait Shorts are", [i["kind"] for i in st["items"]] == ["video", "short", "short", "short"] and st["portrait"], st["items"])
-sched.unlink()  # (as if the Shorts were asked for only after the video went up)
-requests.post(f"{B}/projects/{pid}/post", json={})
-until(lambda: pipeline.latest_for(pid)["status"] == "done", 20)
-check("one a day starts for a video already posted", json.loads(sched.read_text()).get(pid, 0) > time.time()
-      and len(fake_google.SEEN["uploads"]) == 5, sched.exists())
+ss = requests.get(f"{B}/projects/{pid}/shorts").json()
+check("a landscape video's portrait Shorts are", len(ss["items"]) == 3 and not ss["landscape"], ss)
 yt._after_job({"status": "error", "steps": ["video"], "project": pid})
 time.sleep(0.5)
 check("a failed render posts nothing", pipeline.latest_for(pid)["status"] == "done" and len(fake_google.SEEN["uploads"]) == 5)
@@ -269,16 +304,59 @@ check("subtitles uploaded for the posted video, word for word", len(caps) == 1 a
 made = fake_google.SEEN.get("playlists_made") or []
 check("a playlist named after the series, made once", len(made) == 1 and made[0]["snippet"]["title"] == "Give My Regards to Black Jack", made)
 items = fake_google.SEEN["playlist_items"]
-check("the video and its Shorts added to it", len(items) == 4 and items[0] == (made[0]["id"], video_id)
-      and {v for _, v in items[1:]} == {u["id"] for u in fake_google.SEEN["uploads"][1:4]}, items)
+check("the video added to it", items == [(made[0]["id"], video_id)], items)
 check("no new uploads for that", len(fake_google.SEEN["uploads"]) == 5)
 st = requests.get(f"{B}/projects/{pid}").json()
 check("each one says so", st["items"][0]["subtitles"] and all(i["playlist"] for i in st["items"]) and st["choice"]["playlist"] == made[0]["id"],
       st["items"])
 requests.post(f"{B}/projects/{pid}/post", json={})
 until(lambda: pipeline.latest_for(pid)["status"] == "done", 20)
-check("nothing done twice", len(fake_google.SEEN["captions"]) == 1 and len(fake_google.SEEN["playlist_items"]) == 4
+check("nothing done twice", len(fake_google.SEEN["captions"]) == 1 and len(fake_google.SEEN["playlist_items"]) == 1
       and "Nothing new" in pipeline.latest_for(pid)["message"], pipeline.latest_for(pid)["message"])
+requests.post(f"{B}/projects/{pid}/shorts/post", json={"files": [names[2]]})
+until(lambda: pipeline.latest_for(pid)["status"] == "done" and not yt._queue(pid), 30)
+check("one ticked Short: sent again as it was made again, and in the playlist", len(fake_google.SEEN["uploads"]) == 6
+      and fake_google.SEEN["playlist_items"][-1] == (made[0]["id"], fake_google.SEEN["uploads"][-1]["id"]), pipeline.latest_for(pid)["message"])
+
+# ---- the Shorts' description: the full recap's link, the subscribe line, their tags as hashtags ----
+requests.put(f"{B}/projects/{pid}", json={"choice": {"shorts_tags": "manga recap, black jack, action scenes"}})
+items = yt.shorts(store.load(pid), yt._choice(pid))
+desc = items[0]["description"]
+check("it links the full recap and asks for the subscription",
+      "Watch the full recap: https://youtu.be/" in desc and "Subscribe for the next part!" in desc, desc)
+check("the tags as hashtags in the description, and whole in the upload's tags",
+      "#Shorts #mangarecap #blackjack #actionscenes" in desc
+      and items[0]["tags"][:3] == ["manga recap", "black jack", "action scenes"], (desc, items[0]["tags"]))
+held2, yt._posted = yt._posted, lambda p_: {}
+desc2 = yt.shorts(store.load(pid), yt._choice(pid))[0]["description"]
+check("before the video is up, its line is left out", "Watch the full recap" not in desc2 and "Subscribe" in desc2, desc2)
+yt._posted = held2
+saved = yt._read("settings.json", {})
+yt._write("settings.json", {**saved, "shorts_description": "{title}\n\n#Shorts"})
+check("a 1.4 template moves on to the one with the link", "Subscribe" in yt._settings()["shorts_description"])
+yt._write("settings.json", saved)
+
+# ---- a video scheduled for later: the Shorts wait until it's public ----
+from datetime import datetime, timedelta
+for n in names:
+    (d / n).write_bytes(os.urandom(320_000))  # (the Shorts made again, so they're not as posted)
+future = (datetime.now() + timedelta(hours=5)).isoformat()
+requests.put(f"{B}/projects/{pid}", json={"choice": {"publish_at": future}})
+before = len(fake_google.SEEN["uploads"])
+job_before = pipeline.latest_for(pid)["id"]
+r = requests.post(f"{B}/projects/{pid}/shorts/post", json={"files": names})
+assert r.status_code == 200, r.text
+time.sleep(0.5)
+check("all, with the video scheduled: queued, not started", yt._queue(pid)["files"] == names and pipeline.latest_for(pid)["id"] == job_before)
+yt._look()
+time.sleep(0.5)
+check("and the minute's look doesn't start it either", len(fake_google.SEEN["uploads"]) == before and not yt._due_shorts(pid, time.time()))
+ss = requests.get(f"{B}/projects/{pid}/shorts").json()
+check("the window says when the video goes public", ss["video_at"] and ss["waiting"] == 3, ss.get("video_at"))
+requests.put(f"{B}/projects/{pid}", json={"choice": {"publish_at": (datetime.now() - timedelta(hours=1)).isoformat()}})
+check("once that time has passed, they're due", yt._due_shorts(pid, time.time()) == names)
+requests.post(f"{B}/projects/{pid}/shorts/stop")
+requests.put(f"{B}/projects/{pid}", json={"choice": {"publish_at": ""}})
 
 # ---- disconnecting ----
 a = requests.post(f"{B}/disconnect").json()

@@ -15,8 +15,9 @@ What's posted, per project:
   the saved series text first, then the episode's from Publish with its chapter timestamps (in the template) —
   its tags and its thumbnail; every description ends with the saved copyright note, within YouTube's limits
   (recap/youtube.py: fit_description, fit_tags, full_description, disclaimer);
-- its Shorts, all at once or one a day at a time you choose (when they're in portrait: YouTube takes a landscape one
-  as an ordinary video. Recap Studio's Shorts tab always makes them so; ones from before it are as the video is).
+- its Shorts, apart from the video: only the ones ticked and confirmed in the Shorts tab (Upload to YouTube…), all at
+  once or one a day at a time you choose. They wait in shorts.json until they're up. Only portrait ones: YouTube takes
+  a landscape one as an ordinary video (the Shorts tab always makes portrait ones).
 A file posted once isn't posted again (posted.json), unless it was made again since and you ask. Posting runs as a job
 ("Posting to YouTube") with progress, Pause and Cancel; uploads go up in pieces and a broken one carries on where it
 stopped. When YouTube's daily quota is used up (about 6 uploads a day for a Google project), the rest go up the next
@@ -67,8 +68,10 @@ HINTS = {  # YouTube's reasons that need you to do something, in plain words
 TITLE = 100  # YouTube's limit, in characters
 DEFAULT_CHOICE = {"when": "off", "privacy": "private", "shorts": "none", "daily_at": "18:00", "title": "",
                   "description": "", "tags": "", "publish_at": "", "subtitles": False, "playlist": "",
-                  "playlist_shorts": False}
-DEFAULT_SETTINGS = {"description": "{description}", "shorts_description": "{title}\n\n#Shorts", "category": "1",
+                  "playlist_shorts": False, "shorts_title": "", "shorts_privacy": "",  # (shorts_privacy "": as the video)
+                  "shorts_tags": ""}
+DEFAULT_SETTINGS = {"description": "{description}", "category": "1",
+                    "shorts_description": "{title}\n\nWatch the full recap: {video}\nSubscribe for the next part!\n\n#Shorts {hashtags}",
                     "tags": "", "more": ""}  # more: "yes" asks for the wider permission (playlists, subtitles)
 _lock = threading.Lock()
 _session = requests.Session()
@@ -129,6 +132,8 @@ def _settings() -> dict:
     s = {**DEFAULT_SETTINGS, **_read("settings.json", {})}
     if s["description"].strip() == "{chapters}":  # (the default before 1.3.0, which left the description out)
         s["description"] = DEFAULT_SETTINGS["description"]
+    if s["shorts_description"].strip() == "{title}\n\n#Shorts":  # (before 1.5.0, without the full recap's link)
+        s["shorts_description"] = DEFAULT_SETTINGS["shorts_description"]
     return s
 
 
@@ -360,7 +365,7 @@ def _upright(p: dict) -> bool:
 
 
 def plan(p: dict, choice: dict) -> list[dict]:
-    """What the project posts, in order: each part of the video, then its Shorts (portrait ones)."""
+    """What Publish posts, in order: each part of the video. Its Shorts are the Shorts tab's (shorts)."""
     d = store.project_dir(p["id"])
     parts = [x for x in ((p.get("output") or {}).get("parts") or []) if (d / x["video"]).is_file()]
     title = (choice.get("title") or (p.get("youtube") or {}).get("title") or p["name"]).strip()
@@ -380,32 +385,37 @@ def plan(p: dict, choice: dict) -> list[dict]:
                                          title=name, series=p["name"],
                                          chapters=chapters, part=str(n),
                                          description=youtube.with_chapters(youtube.full_description(p), chapters))})
-    if choice["shorts"] != "none" and _upright(p):
-        k = 0
-        for part in parts:
-            video = d / part["video"]
-            for f in sorted((video.parent / "shorts").glob(f"{glob_escape(video.stem)} - Short *.mp4")):
-                k += 1
-                name = _fit(title, f" (Part {k})")
-                out.append({"file": f.relative_to(d).as_posix(), "kind": "short", "n": k, "title": name, "tags": tags,
-                            "description": _text(s["shorts_description"], p["settings"], title=name, series=p["name"],
-                                                 chapters="", description="", part=str(k))})
+    return out
+
+
+def shorts(p: dict, choice: dict) -> list[dict]:
+    """The project's Shorts, in order, as they'd be posted (none when they're landscape)."""
+    if not _upright(p):
+        return []
+    d, s, yt = store.project_dir(p["id"]), _settings(), p.get("youtube") or {}
+    title = (choice.get("shorts_title") or choice.get("title") or yt.get("title") or p["name"]).strip()
+    own = [t.strip() for t in str(choice.get("shorts_tags") or "").split(",") if t.strip()]
+    tags = youtube.fit_tags([*own, *str(choice.get("tags") or "").split(",")]) \
+        or youtube.fit_tags([*own, *(yt.get("tags") or []), *s["tags"].split(",")])
+    hashtags = " ".join("#" + re.sub(r"\s+", "", t) for t in own[:8])
+    link = next((rec.get("url", "") for rec in _posted(p["id"]).values() if rec.get("kind") == "video"), "")
+    out = []
+    for part in (p.get("output") or {}).get("parts") or []:
+        video = d / part["video"]
+        for f in sorted((video.parent / "shorts").glob(f"{glob_escape(video.stem)} - Short *.mp4")):
+            k = len(out) + 1
+            name = _fit(title, f" (Part {k})")
+            desc = "\n".join(line for line in s["shorts_description"].split("\n") if "{video}" not in line or link)
+            out.append({"file": f.relative_to(d).as_posix(), "kind": "short", "n": k, "title": name, "tags": tags,
+                        "description": _text(desc, p["settings"], title=name, series=p["name"],
+                                             video=link, hashtags=hashtags,
+                                             chapters="", description="", part=str(k)).strip()})
     return out
 
 
 def _stamp(path: Path) -> list:
     st = path.stat()
     return [st.st_size, int(st.st_mtime)]
-
-
-def _due(pid: str, item: dict, choice: dict, now: float) -> float:
-    """When a Short posted one a day goes up: the first at the chosen time after the video went up, then a day apart."""
-    if item["kind"] != "short" or choice["shorts"] != "daily":
-        return 0.0
-    first = _read("schedule.json", {}).get(pid)
-    if not first:
-        return float("inf")  # (the video hasn't gone up yet)
-    return first + (item["n"] - 1) * 86400
 
 
 def _next_at(hhmm: str, after: float) -> float:
@@ -417,25 +427,85 @@ def _next_at(hhmm: str, after: float) -> float:
 def status(pid: str) -> dict:
     """For the page: each thing the project posts, and where it stands."""
     p = store.load(pid)
-    choice, posted, now = _choice(pid), _posted(pid), time.time()
+    choice, posted = _choice(pid), _posted(pid)
     d = store.project_dir(pid)
     items = []
     for it in plan(p, choice):
         rec = posted.get(it["file"])
-        due = _due(pid, it, choice, now)
-        state = ("changed" if rec and rec.get("stamp") != _stamp(d / it["file"]) else "posted") if rec \
-            else "due" if due and due != float("inf") and due > now else "waiting" if due == float("inf") else "new"
+        state = "new" if not rec else "posted" if rec.get("stamp") == _stamp(d / it["file"]) else "changed"
         items.append({"file": it["file"], "kind": it["kind"], "title": it["title"], "state": state,
                       "url": (rec or {}).get("url"), "at": (rec or {}).get("at"),
-                      "subtitles": bool((rec or {}).get("subtitles")), "playlist": bool((rec or {}).get("playlist")),
-                      "due": datetime.fromtimestamp(due).strftime("%d %b %H:%M") if state == "due" else None})
+                      "subtitles": bool((rec or {}).get("subtitles")), "playlist": bool((rec or {}).get("playlist"))})
     token = _read("token.json", {})
-    return {"choice": choice, "items": items, "portrait": _upright(p) or not (p.get("output") or {}).get("shorts"),
+    return {"choice": choice, "items": items,
             "title": ((p.get("youtube") or {}).get("title") or p["name"]).strip(),
             "series_desc": (p.get("series_desc") or "").strip(),
             "channel": (token.get("channel") or {}).get("title") if token.get("refresh_token") else None,
             "ready": bool(_read("ready.json", {}).get(pid)),
             "blocked_until": _blocked_until(), "settings": _settings(), "more": _more()}
+
+
+def shorts_status(pid: str) -> dict:
+    """For the Shorts tab's window: each Short as it'd be posted, where it stands, and what's waiting to go up."""
+    p = store.load(pid)
+    choice, posted, d = _choice(pid), _posted(pid), store.project_dir(pid)
+    queue = _queue(pid)
+    waiting = queue.get("files") or []
+    items = []
+    hold = _video_at(choice)  # a scheduled video goes public first; the Shorts wait for it
+    for it in shorts(p, choice):
+        rec = posted.get(it["file"]) or {}
+        state = "new" if not rec else "posted" if rec.get("stamp") == _stamp(d / it["file"]) else "changed"
+        due = None
+        if it["file"] in waiting:
+            state = "waiting"
+            if queue["mode"] == "daily":
+                at = max(queue["first"], hold) + waiting.index(it["file"]) * 86400
+                due = datetime.fromtimestamp(at).strftime("%d %b %H:%M")
+        items.append({**it, "state": state, "due": due, "url": rec.get("url"), "at": rec.get("at")})
+    token = _read("token.json", {})
+    return {"choice": {**choice, "shorts_privacy": choice["shorts_privacy"] or choice["privacy"]}, "items": items,
+            "landscape": not items and bool((p.get("output") or {}).get("shorts")), "waiting": len(waiting),
+            "title": (choice["title"] or (p.get("youtube") or {}).get("title") or p["name"]).strip(),
+            "channel": (token.get("channel") or {}).get("title") if token.get("refresh_token") else None,
+            "video_at": datetime.fromtimestamp(hold).strftime("%d %b %H:%M") if hold else None,
+            "video_up": any(rec.get("kind") == "video" for rec in posted.values()),
+            "blocked_until": _blocked_until(), "more": _more()}
+
+
+def _queue(pid: str) -> dict:
+    """The Shorts confirmed and not up yet: {"files", "mode" ("all" or "daily"), "first" (when the next one of a
+    daily queue goes up), "after" (not tried again before, after a failure)}."""
+    return _read("shorts.json", {}).get(pid) or {}
+
+
+def _set_queue(pid: str, queue: dict | None) -> None:
+    with _lock:
+        queues = _read("shorts.json", {})
+        if queue and queue.get("files"):
+            queues[pid] = queue
+        else:
+            queues.pop(pid, None)
+        _write("shorts.json", queues)
+
+
+def _video_at(choice: dict) -> float:
+    """When the video goes public on YouTube, if it's scheduled for later (0: nothing scheduled ahead)."""
+    try:
+        t = datetime.fromisoformat(choice.get("publish_at") or "").timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+    return t if t > time.time() else 0.0
+
+
+def _due_shorts(pid: str, now: float) -> list[str]:
+    """The confirmed Shorts to post now."""
+    q = _queue(pid)
+    if not q or q.get("after", 0) > now or _video_at(_choice(pid)) > now:  # (the video goes public first)
+        return []
+    if q["mode"] == "daily":
+        return q["files"][:1] if q["first"] <= now else []
+    return q["files"]
 
 
 def _blocked_until() -> str | None:
@@ -674,12 +744,13 @@ def _more() -> bool:
     return MORE_SCOPE in (_read("token.json", {}).get("scope") or "").split()
 
 
-def _stop_for_quota(pid: str) -> str:
+def _stop_for_quota(pid: str | None) -> str:
     tomorrow = datetime.now(timezone.utc).replace(hour=8, minute=5, second=0, microsecond=0)  # midnight Pacific
     if tomorrow.timestamp() <= time.time():
         tomorrow += timedelta(days=1)
     _write("quota.json", {"until": tomorrow.timestamp()})
-    _set_pending(pid, True)
+    if pid:  # (the video's posting; Shorts wait in their own queue)
+        _set_pending(pid, True)
     return f"YouTube's daily limit is used up: the rest go up after {_blocked_until()}"
 
 
@@ -705,8 +776,6 @@ def post(job) -> None:
     for it in plan(p, choice):
         rec = posted.get(it["file"])
         upload = not rec or (again and rec.get("stamp") != _stamp(d / it["file"]))
-        if upload and _due(pid, it, choice, now) > now:
-            continue
         items.append((it, upload))
     sizes = [(d / it["file"]).stat().st_size if upload else 0 for it, upload in items]
     done_bytes = 0
@@ -720,7 +789,7 @@ def post(job) -> None:
                 report(0)
                 privacy = choice["privacy"] if choice["privacy"] in ("private", "unlisted", "public") else "private"
                 status_ = {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}
-                if it["kind"] == "video" and choice.get("publish_at") and privacy == "private":
+                if choice.get("publish_at") and privacy == "private":
                     at = datetime.fromisoformat(choice["publish_at"]).astimezone(timezone.utc)
                     if at.timestamp() > now:
                         status_["publishAt"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -729,27 +798,21 @@ def post(job) -> None:
                         "status": status_}
                 vid = _upload(job, d / it["file"], meta, report)["id"]
                 rec = {"video_id": vid, "stamp": _stamp(d / it["file"]), "kind": it["kind"], "title": it["title"],
-                       "url": f"https://youtu.be/{vid}" if it["kind"] == "video" else f"https://youtube.com/shorts/{vid}",
+                       "url": f"https://youtu.be/{vid}",
                        "at": datetime.now().strftime("%d %b %H:%M"), "privacy": privacy}
                 _record(pid, it["file"], rec)
-                if it["kind"] == "video":  # (the library's line says "posted to YouTube")
-                    _ready(pid, False)
-                    store.update(pid, lambda p, at=rec["at"]: p.setdefault("posted", {}).update({"YouTube": at}))
+                _ready(pid, False)  # (then the library's line says "posted to YouTube")
+                store.update(pid, lambda p, at=rec["at"]: p.setdefault("posted", {}).update({"YouTube": at}))
                 n += 1
                 done_bytes += size
                 if it.get("thumbnail"):
                     note = _thumbnail(vid, p)
                     if note:
                         notes.append(note)
-            # (also when the video went up before its Shorts were asked for)
-            if it["kind"] == "video" and choice["shorts"] == "daily" and not _read("schedule.json", {}).get(pid):
-                schedule = _read("schedule.json", {})
-                schedule[pid] = _next_at(choice["daily_at"], time.time())
-                _write("schedule.json", schedule)
             if not more:
                 continue
             vid = rec["video_id"]
-            if (wants["subtitles"] and it["kind"] == "video" and not rec.get("subtitles")
+            if (wants["subtitles"] and not rec.get("subtitles")
                     and it.get("srt") and (d / it["srt"]).is_file()):
                 job["message"] = f"Posting to YouTube: the subtitles of {it['title']}"
                 try:
@@ -761,7 +824,7 @@ def post(job) -> None:
                     raise
                 except PostError as e:
                     notes.append(f"subtitles not added: {e}")
-            if wants["playlist"] and (it["kind"] == "video" or choice["playlist_shorts"]):
+            if wants["playlist"]:
                 job["message"] = f"Posting to YouTube: adding {it['title']} to the playlist"
                 try:
                     playlist = _playlist_for(p, choice)
@@ -787,6 +850,72 @@ def post(job) -> None:
     job["note"] = note[:1].upper() + note[1:] + (f" ({'; '.join(notes)})" if notes else "")
 
 
+def post_shorts(job) -> None:
+    """The Shorts tab's job step: post the confirmed Shorts that are due (_queue), each leaving the queue once it's up."""
+    pid = job["project"]
+    if not _read("token.json", {}).get("refresh_token"):
+        raise PostError("No YouTube channel is connected (Settings → YouTube)")
+    p, choice, s = store.load(pid), _choice(pid), _settings()
+    d, language = store.project_dir(pid), youtube.language_code(p["settings"])
+    privacy = choice["shorts_privacy"] or choice["privacy"]
+    have = {it["file"]: it for it in shorts(p, choice)}
+    due = _due_shorts(pid, time.time())
+    n, notes = 0, []
+
+    def leave(file):  # (read again each time: Stop may have emptied it)
+        q = _queue(pid)
+        if q:
+            q["files"] = [f for f in q["files"] if f != file]
+            if q["mode"] == "daily":  # one a day, also after days with the app closed
+                q["first"] = _next_at(choice["daily_at"], time.time())
+            _set_queue(pid, q)
+    try:
+        for k, file in enumerate(due):
+            if file not in _queue(pid).get("files", []):
+                continue
+            it = have.get(file)
+            if not it or (_posted(pid).get(file) or {}).get("stamp") == _stamp(d / file):
+                leave(file)  # (not there any more, or up already)
+                continue
+
+            def report(fraction, it=it, k=k):
+                job["progress"] = min(0.99, (k + fraction) / len(due))
+                job["message"] = f"Posting Shorts to YouTube: {k + 1} of {len(due)}, {it['title']} ({round(fraction * 100)}%)"
+            report(0)
+            meta = {"snippet": {"title": it["title"], "description": it["description"], "categoryId": s["category"],
+                                "tags": it["tags"], **({"defaultAudioLanguage": language} if language else {})},
+                    "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}}
+            stamp = _stamp(d / file)
+            vid = _upload(job, d / file, meta, report)["id"]
+            rec = {"video_id": vid, "stamp": stamp, "kind": "short", "title": it["title"], "privacy": privacy,
+                   "url": f"https://youtube.com/shorts/{vid}", "at": datetime.now().strftime("%d %b %H:%M")}
+            _record(pid, file, rec)
+            leave(file)
+            n += 1
+            if choice["playlist"] and choice["playlist_shorts"] and _more():
+                try:
+                    _add_to_playlist(vid, _playlist_for(p, choice))
+                    _record(pid, file, {**rec, "playlist": choice["playlist"]})
+                except QuotaError:
+                    raise
+                except PostError as e:
+                    notes.append(f"not added to the playlist: {e}")
+    except QuotaError:
+        notes.append(_stop_for_quota(None))
+    except pipeline.Cancelled:
+        _set_queue(pid, None)  # (or it would start again within a minute)
+        raise
+    except Exception:
+        q = _queue(pid)
+        if q:
+            _set_queue(pid, {**q, "after": time.time() + 3600})
+        raise
+    left = len(_queue(pid).get("files") or [])
+    if left:
+        notes.append(f"{left} still to go up")
+    job["note"] = f"Posted {n} Short{'s' if n != 1 else ''} to YouTube" + (f" ({'; '.join(dict.fromkeys(notes))})" if notes else "")
+
+
 # ---- when it posts by itself ---------------------------------------------------------------------------------------
 
 def _ready(pid: str, on: bool) -> None:
@@ -804,41 +933,56 @@ def _ready(pid: str, on: bool) -> None:
 def _after_job(job: dict) -> None:
     """When a project's video is made and it asked to be told (when: "auto"): mark it ready — the post dialog
     shows it for review and confirmation. It never uploads by itself."""
-    if job["status"] != "done" or not {"video", "shorts"} & set(job["steps"]):
+    if job["status"] != "done" or "video" not in job["steps"]:
         return
     pid = job["project"]
-    if "video" not in job["steps"] and _choice(pid)["shorts"] == "none":  # (only its Shorts were made)
-        return
     if _choice(pid)["when"] == "auto" and _read("token.json", {}).get("refresh_token"):
         _ready(pid, True)
 
 
 def _look() -> None:
-    """Every minute: the Shorts that are due (one a day), and a posting that stopped at the daily quota — both
+    """Every minute: the confirmed Shorts that are due, and a video's posting that stopped at the daily quota — both
     already confirmed by the member. Nothing else goes up by itself: a video only after its preview's Confirm."""
+    _old_schedule()
     if not _read("token.json", {}).get("refresh_token") or _read("quota.json", {}).get("until", 0) > time.time():
         return
-    pending, schedule, now = _read("pending.json", {}), _read("schedule.json", {}), time.time()
-    for pid in sorted(set(pending) | set(schedule)):
+    pending, now = _read("pending.json", {}), time.time()
+    for pid in sorted(set(pending) | set(_read("shorts.json", {}))):
         try:
             p = store.load(pid)
         except Exception:
             continue
         choice, mine = _choice(pid), _posted(pid)
-        due = [it for it in plan(p, choice) if it["file"] not in mine and _due(pid, it, choice, now) <= now]
-        if pid not in pending:
-            due = [it for it in due if it["kind"] == "short"]
-        if not due:
-            if pid in pending:
-                _set_pending(pid, False)
+        step = "post" if pid in pending and any(it["file"] not in mine for it in plan(p, choice)) else None
+        if pid in pending and not step:
+            _set_pending(pid, False)
+        step = step or ("shorts" if _due_shorts(pid, now) else None)
+        if not step:
             continue
         job = _plugin.job(pid)
         if job and job["status"] in pipeline.ACTIVE:
             continue
         try:
-            _plugin.run(pid, "post")
+            _plugin.run(pid, step)
         except Exception as e:
             print("Post to YouTube:", e)
+
+
+def _old_schedule() -> None:
+    """Shorts being posted one a day by a version before 1.5.0 (schedule.json) go on in the queue."""
+    old = _read("schedule.json", {})
+    if not old:
+        return
+    for pid in old:
+        try:
+            p = store.load(pid)
+        except Exception:
+            continue
+        choice, mine = _choice(pid), _posted(pid)
+        files = [it["file"] for it in shorts(p, choice) if it["file"] not in mine]
+        if choice["shorts"] == "daily" and files and not _queue(pid):
+            _set_queue(pid, {"files": files, "mode": "daily", "first": _next_at(choice["daily_at"], time.time())})
+    _write("schedule.json", {})
 
 
 def _set_pending(pid: str, on: bool) -> None:
@@ -858,6 +1002,7 @@ def setup(plugin):
     global _plugin
     _plugin = plugin
     plugin.step("post", "Posting to YouTube", post)
+    plugin.step("shorts", "Posting Shorts to YouTube", post_shorts)
     plugin.on("job_done", _after_job)
     plugin.every(60, _look)
     plugin.packaging_evidence(evidence)
@@ -923,7 +1068,8 @@ def setup(plugin):
         store.load(pid)
         clean = {k: choice[k] for k in DEFAULT_CHOICE if k in choice}
         for k, allowed in (("when", ("off", "auto")), ("privacy", ("private", "unlisted", "public")),
-                           ("shorts", ("none", "all", "daily"))):
+                           ("shorts", ("none", "all", "daily")),
+                           ("shorts_privacy", ("", "private", "unlisted", "public"))):
             if k in clean and clean[k] not in allowed:
                 raise HTTPException(400, f"{k} can't be {clean[k]}")
         if clean.get("daily_at") and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", clean["daily_at"]):
@@ -955,6 +1101,41 @@ def setup(plugin):
                 "thumbnail": f"/files/{pid}/{urllib.parse.quote(thumb)}" if (d / thumb).is_file() else None,
                 "channel": (token.get("channel") or {}).get("title") if token.get("refresh_token") else None,
                 "limits": [youtube.limits(it["title"], it["description"], it["tags"]) for it in items]}
+
+    @plugin.router.get("/projects/{pid}/shorts")
+    def project_shorts(pid: str):
+        try:
+            return shorts_status(pid)
+        except KeyError:
+            raise HTTPException(404, "No such project")
+
+    @plugin.router.post("/projects/{pid}/shorts/post")
+    def post_shorts_now(pid: str, files: list[str] = Body(..., embed=True), mode: str = Body("all", embed=True)):
+        """The Shorts tab's Upload: these Shorts are confirmed, to post now or one a day (in place of any waiting)."""
+        store.load(pid)
+        if not _read("token.json", {}).get("refresh_token"):
+            raise HTTPException(400, "Connect your YouTube channel first (Settings → YouTube)")
+        if mode not in ("all", "daily"):
+            raise HTTPException(400, f"Shorts can't be posted {mode}")
+        want = set(files)
+        chosen = [it["file"] for it in shorts_status(pid)["items"] if it["file"] in want and it["state"] != "posted"]
+        if not chosen:
+            raise HTTPException(400, "Tick at least one Short that isn't on YouTube yet")
+        job = pipeline.latest_for(pid)
+        if job and job["status"] in pipeline.ACTIVE:
+            raise HTTPException(409, "A job is already running for this project")
+        first = max(_next_at(_choice(pid)["daily_at"], time.time()), _video_at(_choice(pid)))
+        _set_queue(pid, {"files": chosen, "mode": mode, "first": first})
+        if mode == "all" and not _blocked_until() and not _video_at(_choice(pid)):
+            _plugin.run(pid, "shorts")
+        return shorts_status(pid)
+
+    @plugin.router.post("/projects/{pid}/shorts/stop")
+    def stop_shorts(pid: str):
+        """Take the waiting Shorts off the queue (one going up now finishes)."""
+        store.load(pid)
+        _set_queue(pid, None)
+        return shorts_status(pid)
 
     @plugin.router.post("/projects/{pid}/post")
     def post_now(pid: str, again: bool = Body(False, embed=True)):

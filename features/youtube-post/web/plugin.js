@@ -1,5 +1,5 @@
 // Post to YouTube, a Recap Studio feature plugin: Settings → YouTube (cards: your Google OAuth client, the channel,
-// what's posted with each video), a Posting section in New project, and Post to YouTube… at Publish. The posting
+// what's posted with each video), a Posting section in New project, Post to YouTube… at Publish (the video), and Upload to YouTube… in the Shorts tab. The posting
 // itself is __init__.py's.
 (() => {
   const R = window.RecapStudio;
@@ -9,8 +9,8 @@
   const PRIVACY = [["private", "Private", "Only you see it. You make it public in YouTube Studio."],
                    ["unlisted", "Unlisted", "Anyone with the link sees it."],
                    ["public", "Public", "Everyone sees it."]];
-  const SHORTS = [["none", "Don't post them", ""], ["all", "Post them with the video", ""],
-    ["daily", "Post one a day", "The first at the time below after the video goes up, then one each day. Recap Studio has to be open then (or it posts it the next time it is)."]];
+  const SHORTS = [["all", "All now", ""],
+    ["daily", "One a day", "The next one at the time below, then one each day. Recap Studio has to be open then (or it posts it the next time it is)."]];
   const AUDIT = "Until your Google project passes YouTube's API audit, YouTube keeps videos posted through it private, " +
     "whatever you pick here.";
   const GUIDE = "https://github.com/shivamshukla13jun/maga-recap-plugins/wiki/Connecting-your-YouTube-channel";
@@ -25,23 +25,6 @@
       el("input", { type: "radio", name, checked: id === value, onchange: () => onpick(id) }), title)));
   const about = (options, value) => { const o = options.find(([id]) => id === value); return o && o[2] ? el("span", { class: "hint" }, o[2]) : null; };
 
-  // The Shorts choice, the same in New project and the dialog (portrait: false when the Shorts it has are landscape);
-  // without its heading, which each place adds its own way.
-  function shortsChoice(c, portrait, makesShorts, draw, cls) {
-    if (!portrait) {
-      return [el("span", { class: "hint" }, "This project's Shorts are landscape, so they would post as ordinary " +
-        "videos. Make them again in the Shorts tab: it makes them in portrait.")];
-    }
-    const time = el("input", { type: "time", value: c.daily_at, disabled: c.shorts !== "daily",
-      oninput: (e) => { c.daily_at = e.target.value; } });
-    return [
-      makesShorts ? null : el("span", { class: "hint" }, "Make them in the Shorts tab first."),
-      pills("yt-shorts", SHORTS, c.shorts, (v) => { c.shorts = v; draw(); }, cls),
-      about(SHORTS, c.shorts),
-      c.shorts === "daily" ? el("label", { class: "pk-line" }, "At", time) : null,
-    ].filter(Boolean);
-  }
-
   // Subtitles and the playlist, the same in New project and the dialog (lists: the channel's playlists, or null).
   function extras(c, lists, draw) {
     const pick = el("select", { onchange: (e) => { c.playlist = e.target.value; draw(); } },
@@ -54,8 +37,6 @@
       el("label", { class: "check" }, el("input", { type: "checkbox", checked: !!c.subtitles,
         onchange: (e) => { c.subtitles = e.target.checked; draw(); } }), " Upload its subtitles (its narration, word for word, as English captions)"),
       el("label", { class: "pk-line" }, "Playlist", pick),
-      c.playlist ? el("label", { class: "check" }, el("input", { type: "checkbox", checked: !!c.playlist_shorts,
-        onchange: (e) => { c.playlist_shorts = e.target.checked; } }), " Its Shorts too") : null,
       (c.subtitles || c.playlist) && account && !account.more ? el("span", { class: "hint warn" }, MORE_NEEDED) : null,
     ].filter(Boolean);
   }
@@ -193,8 +174,7 @@
   // ---- New project: a Posting section ----
 
   let nc = null;  // the new project's choices
-  const fresh = () => ({ when: "off", privacy: "private", shorts: "none", daily_at: "18:00", subtitles: false, playlist: "",
-                         playlist_shorts: false });
+  const fresh = () => ({ when: "off", privacy: "private", subtitles: false, playlist: "" });
   R.on("new-project-open", () => { nc = fresh(); loadAccount(); });
   R.addNewProjectPage({ id: "youtube-post", title: "Posting to YouTube", render: ({ body, state }) => {
     nc = nc || fresh();
@@ -218,8 +198,6 @@
         el("span", { class: "hint" }, AUDIT),
         s.youtube_safe ? el("span", { class: "hint warn" }, "A YouTube-safe project is for an age-restricted upload: post it as " +
           "Private, set the age restriction in YouTube Studio, then publish it.") : null,
-        el("span", { class: "field-head" }, "Its Shorts"),
-        ...shortsChoice(nc, true, !!Number(s.shorts), draw, "np-pills"),
         el("span", { class: "field-head" }, "Also"),
         ...extras(nc, null, draw)].filter(Boolean));
     }
@@ -241,8 +219,8 @@
   document.body.append(dlg);
   let st = null, c = null, again = false, lists = null, pv = null;
   const STATE = { posted: "Posted", changed: "Made again since it was posted", new: "Not posted yet",
-                  due: "Goes up", waiting: "After the video" };
-  const stateTone = (it) => it.state === "posted" ? "ok" : it.state === "changed" || it.state === "due" ? "warn" : "";
+                  waiting: "Waiting to go up" };
+  const stateTone = (it) => it.state === "posted" ? "ok" : it.state === "changed" || it.state === "waiting" ? "warn" : "";
 
   // at Publish (apps from 0.4.3), else with the video's buttons
   R.addButton(R.places && R.places.includes("publish") ? "publish" : "video", "Post to YouTube…", async () => {
@@ -259,7 +237,7 @@
       try { lists = (await api(`${BASE}/playlists`)).playlists; } catch { lists = []; }
       if (dlg.open && !pv) drawPost();
     }
-  }, { title: "Post this project's video (and its Shorts) to your YouTube channel — after its preview" });
+  }, { title: "Post this project's video to your YouTube channel — after its preview. Its Shorts are uploaded from the Shorts tab" });
 
   const save = async () => {  // the project's choices; the series text is the app's own field
     st = await api(`${BASE}/projects/${R.current().id}`, { method: "PUT", json: { choice: c } });
@@ -286,10 +264,10 @@
     const at = el("input", { type: "datetime-local", value: c.publish_at, disabled: c.privacy !== "private",
       oninput: (e) => { c.publish_at = e.target.value; } });
     const item = (it) => el("div", { class: "pk-item" },
-      el("span", { class: "pk-main" }, el("span", { class: "tag" }, it.kind === "short" ? "Short" : "Video"), el("span", { class: "yt-name" }, it.title),
+      el("span", { class: "pk-main" }, el("span", { class: "tag" }, "Video"), el("span", { class: "yt-name" }, it.title),
         it.subtitles ? el("span", { class: "tag" }, "subtitles") : null, it.playlist ? el("span", { class: "tag" }, "in the playlist") : null),
       el("span", { class: `pk-state ${stateTone(it)}` }, it.url ? el("a", { href: it.url, target: "_blank", rel: "noopener" }, `${STATE[it.state]} ${it.at || ""}`)
-        : `${STATE[it.state]}${it.due ? ` ${it.due}` : ""}`));
+        : STATE[it.state]));
     body.replaceChildren(el("div", { class: "setup-page" }, ...[
       el("span", { class: st.channel ? "hint" : "hint warn" }, st.channel ? `To ${st.channel}.` : "No channel is connected: Settings → YouTube."),
       st.ready ? el("span", { class: "hint warn" }, "Its video was made and is ready: review the preview, then confirm it to post.") : null,
@@ -310,7 +288,6 @@
             about(PRIVACY, c.privacy),
             c.privacy === "private" ? el("label", { class: "pk-line" }, "Make it public at", at, el("span", { class: "muted" }, "(empty: it stays private)")) : null,
             el("span", { class: "hint" }, AUDIT)),
-          card("Its Shorts", null, ...shortsChoice(c, st.portrait, !!((p.output || {}).shorts || []).length || !!Number((p.settings || {}).shorts), draw)),
           card("Also", null, ...extras(c, lists, draw),
             el("label", { class: "check" }, el("input", { type: "checkbox", checked: c.when === "auto",
               onchange: (e) => { c.when = e.target.checked ? "auto" : "off"; } }), " Mark it ready when its video is made (nothing uploads by itself — you always confirm it)"),
@@ -347,7 +324,7 @@
                    : el("div", { class: "yt-pv-thumb yt-pv-none" }, "No thumbnail"),
       el("div", { class: "yt-pv-body" },
         el("div", { class: "yt-pv-title" }, it.title),
-        el("div", { class: "yt-pv-meta" }, `${st.channel || "your channel"} · ${it.kind === "short" ? "Short" : "Video"} · ${c.privacy}` +
+        el("div", { class: "yt-pv-meta" }, `${st.channel || "your channel"} · Video · ${c.privacy}` +
           (c.publish_at && c.privacy === "private" ? `, public ${c.publish_at.replace("T", " ")}` : "")),
         k === 0 ? null : el("details", {}, el("summary", {}, "Its description"), el("pre", { class: "yt-pv-desc" }, it.description))));
     body.replaceChildren(el("div", { class: "setup-page" }, ...[
@@ -355,7 +332,7 @@
       st.blocked_until ? el("span", { class: "hint warn" }, `YouTube's daily limit is used up: it would go up after ${st.blocked_until}.`) : null,
       postCard(first, 0),
       pv.items.length > 1 ? el("details", { class: "yt-pv-more" },
-        el("summary", {}, `${pv.items.length - 1} more to post (parts and Shorts — the same description text, with their own chapter times)`),
+        el("summary", {}, `${pv.items.length - 1} more to post (its other parts — the same description text, with their own chapter times)`),
         ...pv.items.slice(1).map(postCard)) : null,
       el("div", { class: "pk-cols" },
         el("div", { class: "pk-col" },
@@ -381,5 +358,101 @@
         dlg.close();
         R.reload();
       } }, `Confirm and post${pv.items.length > 1 ? ` ${pv.items.length} videos` : ""}`));
+  }
+
+  // ---- the Shorts tab: Upload to YouTube… (what's ticked, after it's all shown here) ----
+
+  if (R.places && R.places.includes("shorts")) {
+    const sd = el("dialog", { class: "wide-dialog yt-dialog" });
+    const sbody = el("div", { class: "setup-body" }), sacts = el("div", { class: "import-actions" });
+    sd.append(el("form", { method: "dialog", class: "import-form", novalidate: true },
+      el("div", { class: "setup-head" }, el("h2", {}, "Upload Shorts to YouTube")), sbody, sacts));
+    document.body.append(sd);
+    let ss = null, sc = null, on = new Set();
+    const at = () => `${BASE}/projects/${R.current().id}`;
+    const keep = async () => {  // the choices, then the Shorts as they'd go up with them
+      const { shorts, daily_at, shorts_title, shorts_privacy, shorts_tags, playlist_shorts } = sc;
+      await api(at(), { method: "PUT", json: { choice: { shorts, daily_at, shorts_title, shorts_privacy, shorts_tags, playlist_shorts } } });
+      ss = await api(`${at()}/shorts`);
+    };
+
+    R.addButton("shorts", "Upload to YouTube…", async () => {
+      try { ss = await api(`${at()}/shorts`); } catch (e) { return R.notify(e.message); }
+      sc = { ...ss.choice, shorts: ss.choice.shorts === "daily" ? "daily" : "all" };
+      on = new Set(ss.items.filter((it) => it.state === "new" || it.state === "waiting").map((it) => it.file));
+      drawShorts();
+      sd.showModal();
+    }, { title: "Upload the Shorts to your YouTube channel: all of them, or the ones you tick" });
+
+    function drawShorts() {
+      const picked = ss.items.filter((it) => on.has(it.file)), days = Math.ceil(picked.length / 6);
+      const list = el("div", { class: "pk-list yt-shorts" }, ...ss.items.map((it) => el("label", { class: "pk-item" },
+        el("span", { class: "pk-main" }, el("input", { type: "checkbox", checked: on.has(it.file), onchange: (e) => {
+          if (e.target.checked) on.add(it.file); else on.delete(it.file);
+          const top = list.scrollTop;
+          drawShorts();
+          sbody.querySelector(".yt-shorts").scrollTop = top;
+        } }), el("span", { class: "yt-name" }, it.title)),
+        el("span", { class: `pk-state ${stateTone(it)}` }, it.state !== "waiting" && it.url
+          ? el("a", { href: it.url, target: "_blank", rel: "noopener" }, `${STATE[it.state]} ${it.at || ""}`)
+          : it.due ? `Goes up ${it.due}` : STATE[it.state]))));
+      const all = (files) => { on = new Set(files); drawShorts(); };
+      const title = el("input", { value: sc.shorts_title, placeholder: ss.title, maxlength: 100, onchange: async (e) => {
+        sc.shorts_title = e.target.value.trim();
+        try { await keep(); drawShorts(); } catch (err) { R.notify(err.message); }
+      } });
+      const time = el("input", { type: "time", value: sc.daily_at, oninput: (e) => { sc.daily_at = e.target.value; } });
+      const tags = el("input", { value: sc.shorts_tags || "", placeholder: "manga recap, action, solo leveling", onchange: async (e) => {
+        sc.shorts_tags = e.target.value.trim();
+        try { await keep(); drawShorts(); } catch (err) { R.notify(err.message); }
+      } });
+      const who = PRIVACY.find(([id]) => id === sc.shorts_privacy)[1];
+      sbody.replaceChildren(el("div", { class: "setup-page" }, ...[
+        el("span", { class: ss.channel ? "hint" : "hint warn" }, ss.channel ? `To ${ss.channel}. Nothing goes up until you press the button below.`
+          : "No channel is connected: Settings → YouTube."),
+        ss.blocked_until ? el("span", { class: "hint warn" }, `YouTube's daily limit is used up: they start going up after ${ss.blocked_until}.`) : null,
+        ss.landscape ? el("span", { class: "hint warn" }, "These Shorts are landscape, so YouTube would take them as ordinary videos. Make them again first: they come out in portrait.") : null,
+        el("div", { class: "pk-cols" },
+          el("div", { class: "pk-col" },
+            card(`Shorts: ${picked.length} of ${ss.items.length} ticked`, null,
+              el("div", { class: "pk-line" },
+                el("button", { type: "button", class: "ghost small", onclick: () => all(ss.items.filter((it) => it.state !== "posted").map((it) => it.file)) }, "All not posted"),
+                el("button", { type: "button", class: "ghost small", onclick: () => all([]) }, "None")),
+              ss.items.length ? list : el("span", { class: "pk-empty" }, "No Shorts to upload yet."))),
+          el("div", { class: "pk-col" },
+            card("Title and description", null,
+              el("label", { class: "pk-field" }, "Title (each gets its part number)", title),
+              el("label", { class: "pk-field" }, "Tags", tags),
+              el("span", { class: "hint" }, "Tags go in the description as hashtags, and in what YouTube searches by."),
+              picked[0] ? el("details", {}, el("summary", {}, "The description"), el("pre", { class: "yt-pv-desc" }, picked[0].description)) : null,
+              el("span", { class: "hint" }, ss.video_up
+                ? "The description links to the full recap and asks viewers to subscribe. Its text is set in Settings → YouTube."
+                : "Post the full video first and the descriptions link to it, so viewers go on to the whole recap. The text is set in Settings → YouTube.")),
+            card("Who sees them", null,
+              pills("yt-privacy-s", PRIVACY, sc.shorts_privacy, (v) => { sc.shorts_privacy = v; drawShorts(); }),
+              about(PRIVACY, sc.shorts_privacy), el("span", { class: "hint" }, AUDIT)),
+            card("When", null,
+              pills("yt-when-s", SHORTS, sc.shorts, (v) => { sc.shorts = v; drawShorts(); }), about(SHORTS, sc.shorts),
+              sc.shorts === "daily" ? el("label", { class: "pk-line" }, "At", time) : null,
+              ss.video_at ? el("span", { class: "hint" }, `The full video is scheduled: it goes public ${ss.video_at}, and the Shorts go up after it.`) : null,
+              sc.shorts === "all" && days > 1 ? el("span", { class: "hint" }, `YouTube takes about 6 uploads a day this way, so ${picked.length} take about ${days} days. The rest carry on by themselves each day while Recap Studio is open.`) : null),
+            sc.playlist ? card("Also", null, el("label", { class: "check" }, el("input", { type: "checkbox", checked: !!sc.playlist_shorts,
+              onchange: (e) => { sc.playlist_shorts = e.target.checked; } }), " Add them to the video's playlist")) : null))].filter(Boolean)));
+      sacts.replaceChildren(...[
+        el("button", { value: "cancel", class: "ghost", formnovalidate: true }, "Close"),
+        ss.waiting ? el("button", { type: "button", class: "ghost", onclick: async () => {
+          try { ss = await api(`${at()}/shorts/stop`, { method: "POST" }); drawShorts(); } catch (e) { R.notify(e.message); }
+        } }, `Stop the ${ss.waiting} waiting`) : null,
+        el("span", { class: "grow" }),
+        el("button", { type: "button", class: "primary", disabled: !ss.channel || !picked.length, onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try {
+            await keep();
+            await api(`${at()}/shorts/post`, { method: "POST", json: { files: [...on], mode: sc.shorts } });
+          } catch (err) { drawShorts(); return R.notify(err.message, "Not uploaded"); }
+          sd.close();
+          R.reload();
+        } }, `${sc.shorts === "daily" ? "Schedule" : "Upload"} ${picked.length} ${picked.length === 1 ? "Short" : "Shorts"} (${who})`)].filter(Boolean));
+    }
   }
 })();

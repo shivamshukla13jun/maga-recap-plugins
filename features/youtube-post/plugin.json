@@ -1,7 +1,7 @@
 {
   "id": "youtube-post",
   "name": "Post to YouTube",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "api": 1,
-  "summary": "Posts a project's video to your YouTube channel after you see and confirm its full preview — title, series and episode description, tags, chapters, thumbnail, visibility. Its Shorts all at once or one a day. Gives Search packaging what YouTube's search shows now."
+  "summary": "Posts a project's video to your YouTube channel after you see and confirm its full preview — title, series and episode description, tags, chapters, thumbnail, visibility. Its Shorts from the Shorts tab, all or the ones you tick, at once or one a day. Gives Search packaging what YouTube's search shows now."
 }
