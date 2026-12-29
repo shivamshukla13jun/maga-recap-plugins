@@ -25,17 +25,17 @@
       el("input", { type: "radio", name, checked: id === value, onchange: () => onpick(id) }), title)));
   const about = (options, value) => { const o = options.find(([id]) => id === value); return o && o[2] ? el("span", { class: "hint" }, o[2]) : null; };
 
-  // The Shorts choice, the same in New project and the dialog (portrait: whether the project's Shorts are Shorts);
+  // The Shorts choice, the same in New project and the dialog (portrait: false when the Shorts it has are landscape);
   // without its heading, which each place adds its own way.
   function shortsChoice(c, portrait, makesShorts, draw, cls) {
     if (!portrait) {
-      return [el("span", { class: "hint" }, "This project's video is landscape, so its Shorts would post as ordinary " +
-        "videos. Portrait projects post them as Shorts.")];
+      return [el("span", { class: "hint" }, "This project's Shorts are landscape, so they would post as ordinary " +
+        "videos. Make them again in the Shorts tab: it makes them in portrait.")];
     }
     const time = el("input", { type: "time", value: c.daily_at, disabled: c.shorts !== "daily",
       oninput: (e) => { c.daily_at = e.target.value; } });
     return [
-      makesShorts ? null : el("span", { class: "hint" }, "Only if the project makes Shorts (the Video stage's panel, Captions and Shorts: Cut into Shorts)."),
+      makesShorts ? null : el("span", { class: "hint" }, "Make them in the Shorts tab first."),
       pills("yt-shorts", SHORTS, c.shorts, (v) => { c.shorts = v; draw(); }, cls),
       about(SHORTS, c.shorts),
       c.shorts === "daily" ? el("label", { class: "pk-line" }, "At", time) : null,
@@ -219,7 +219,7 @@
         s.youtube_safe ? el("span", { class: "hint warn" }, "A YouTube-safe project is for an age-restricted upload: post it as " +
           "Private, set the age restriction in YouTube Studio, then publish it.") : null,
         el("span", { class: "field-head" }, "Its Shorts"),
-        ...shortsChoice(nc, s.orientation === "portrait", !!Number(s.shorts), draw, "np-pills"),
+        ...shortsChoice(nc, true, !!Number(s.shorts), draw, "np-pills"),
         el("span", { class: "field-head" }, "Also"),
         ...extras(nc, null, draw)].filter(Boolean));
     }
@@ -310,7 +310,7 @@
             about(PRIVACY, c.privacy),
             c.privacy === "private" ? el("label", { class: "pk-line" }, "Make it public at", at, el("span", { class: "muted" }, "(empty: it stays private)")) : null,
             el("span", { class: "hint" }, AUDIT)),
-          card("Its Shorts", null, ...shortsChoice(c, st.portrait, !!Number((p.settings || {}).shorts), draw)),
+          card("Its Shorts", null, ...shortsChoice(c, st.portrait, !!((p.output || {}).shorts || []).length || !!Number((p.settings || {}).shorts), draw)),
           card("Also", null, ...extras(c, lists, draw),
             el("label", { class: "check" }, el("input", { type: "checkbox", checked: c.when === "auto",
               onchange: (e) => { c.when = e.target.checked ? "auto" : "off"; } }), " Mark it ready when its video is made (nothing uploads by itself — you always confirm it)"),

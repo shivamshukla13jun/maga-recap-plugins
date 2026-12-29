@@ -145,10 +145,10 @@
    "id": "youtube-post",
    "kind": "feature",
    "name": "Post to YouTube",
-   "version": "1.4.0",
+   "version": "1.4.1",
    "api": 1,
-   "file": "dist/youtube-post-1.4.0.zip",
-   "sha256": "405186c8af6d7758123a2324d9a283ff9d0c41ce44527dcb01b51aa5f389e853",
+   "file": "dist/youtube-post-1.4.1.zip",
+   "sha256": "b4f36ad27f9604a8e46d9e1005fb644c27febb6c0789c290b2a982a8961f729c",
    "summary": "Posts a project's video to your YouTube channel after you see and confirm its full preview — title, series and episode description, tags, chapters, thumbnail, visibility. Its Shorts all at once or one a day. Gives Search packaging what YouTube's search shows now."
   },
   {

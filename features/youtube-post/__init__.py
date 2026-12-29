@@ -15,8 +15,8 @@ What's posted, per project:
   the saved series text first, then the episode's from Publish with its chapter timestamps (in the template) —
   its tags and its thumbnail; every description ends with the saved copyright note, within YouTube's limits
   (recap/youtube.py: fit_description, fit_tags, full_description, disclaimer);
-- its Shorts, all at once or one a day at a time you choose (portrait projects only: YouTube takes a landscape video as
-  an ordinary one).
+- its Shorts, all at once or one a day at a time you choose (when they're in portrait: YouTube takes a landscape one
+  as an ordinary video. Recap Studio's Shorts tab always makes them so; ones from before it are as the video is).
 A file posted once isn't posted again (posted.json), unless it was made again since and you ask. Posting runs as a job
 ("Posting to YouTube") with progress, Pause and Cancel; uploads go up in pieces and a broken one carries on where it
 stopped. When YouTube's daily quota is used up (about 6 uploads a day for a Google project), the rest go up the next
@@ -354,8 +354,13 @@ def _text(template: str, settings: dict, **fields) -> str:
     return youtube.fit_description(out, settings)
 
 
+def _upright(p: dict) -> bool:
+    """Whether the project's Shorts are in portrait: made by the Shorts tab, or cut from a portrait video."""
+    return bool((p.get("output") or {}).get("shorts_portrait")) or p["settings"].get("orientation") == "portrait"
+
+
 def plan(p: dict, choice: dict) -> list[dict]:
-    """What the project posts, in order: each part of the video, then its Shorts (portrait projects)."""
+    """What the project posts, in order: each part of the video, then its Shorts (portrait ones)."""
     d = store.project_dir(p["id"])
     parts = [x for x in ((p.get("output") or {}).get("parts") or []) if (d / x["video"]).is_file()]
     title = (choice.get("title") or (p.get("youtube") or {}).get("title") or p["name"]).strip()
@@ -375,7 +380,7 @@ def plan(p: dict, choice: dict) -> list[dict]:
                                          title=name, series=p["name"],
                                          chapters=chapters, part=str(n),
                                          description=youtube.with_chapters(youtube.full_description(p), chapters))})
-    if choice["shorts"] != "none" and p["settings"].get("orientation") == "portrait":
+    if choice["shorts"] != "none" and _upright(p):
         k = 0
         for part in parts:
             video = d / part["video"]
@@ -425,7 +430,7 @@ def status(pid: str) -> dict:
                       "subtitles": bool((rec or {}).get("subtitles")), "playlist": bool((rec or {}).get("playlist")),
                       "due": datetime.fromtimestamp(due).strftime("%d %b %H:%M") if state == "due" else None})
     token = _read("token.json", {})
-    return {"choice": choice, "items": items, "portrait": p["settings"].get("orientation") == "portrait",
+    return {"choice": choice, "items": items, "portrait": _upright(p) or not (p.get("output") or {}).get("shorts"),
             "title": ((p.get("youtube") or {}).get("title") or p["name"]).strip(),
             "series_desc": (p.get("series_desc") or "").strip(),
             "channel": (token.get("channel") or {}).get("title") if token.get("refresh_token") else None,
@@ -736,10 +741,11 @@ def post(job) -> None:
                     note = _thumbnail(vid, p)
                     if note:
                         notes.append(note)
-                if it["kind"] == "video" and choice["shorts"] == "daily" and not _read("schedule.json", {}).get(pid):
-                    schedule = _read("schedule.json", {})
-                    schedule[pid] = _next_at(choice["daily_at"], time.time())
-                    _write("schedule.json", schedule)
+            # (also when the video went up before its Shorts were asked for)
+            if it["kind"] == "video" and choice["shorts"] == "daily" and not _read("schedule.json", {}).get(pid):
+                schedule = _read("schedule.json", {})
+                schedule[pid] = _next_at(choice["daily_at"], time.time())
+                _write("schedule.json", schedule)
             if not more:
                 continue
             vid = rec["video_id"]
@@ -798,9 +804,11 @@ def _ready(pid: str, on: bool) -> None:
 def _after_job(job: dict) -> None:
     """When a project's video is made and it asked to be told (when: "auto"): mark it ready — the post dialog
     shows it for review and confirmation. It never uploads by itself."""
-    if job["status"] != "done" or "video" not in job["steps"]:
+    if job["status"] != "done" or not {"video", "shorts"} & set(job["steps"]):
         return
     pid = job["project"]
+    if "video" not in job["steps"] and _choice(pid)["shorts"] == "none":  # (only its Shorts were made)
+        return
     if _choice(pid)["when"] == "auto" and _read("token.json", {}).get("refresh_token"):
         _ready(pid, True)
 
