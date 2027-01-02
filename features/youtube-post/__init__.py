@@ -374,9 +374,13 @@ def plan(p: dict, choice: dict) -> list[dict]:
     tags = youtube.fit_tags(str(choice.get("tags") or "").split(",")) \
         or youtube.fit_tags([*(yt.get("tags") or []), *s["tags"].split(",")])
     out = []
+    listed = p["settings"].get("youtube_chapters", True)  # (an app from before the choice: always listed)
+    full = youtube.full_description(p)
+    if not listed:
+        full = youtube.without_chapters(full)
     for n, part in enumerate(parts, 1):
         chapters = ""
-        if part.get("chapters") and (d / part["chapters"]).is_file():
+        if listed and part.get("chapters") and (d / part["chapters"]).is_file():
             chapters = (d / part["chapters"]).read_text(encoding="utf-8").strip()
         name = _fit(title, f" (Part {n})" if len(parts) > 1 else "")
         out.append({"file": part["video"], "kind": "video", "title": name, "thumbnail": True, "srt": part.get("srt"),
@@ -384,7 +388,7 @@ def plan(p: dict, choice: dict) -> list[dict]:
                     "description": _text(choice.get("description") or s["description"], p["settings"],
                                          title=name, series=p["name"],
                                          chapters=chapters, part=str(n),
-                                         description=youtube.with_chapters(youtube.full_description(p), chapters))})
+                                         description=youtube.with_chapters(full, chapters))})
     return out
 
 
@@ -1095,7 +1099,7 @@ def setup(plugin):
         items = plan(p, c)
         d = store.project_dir(pid)
         yt = p.get("youtube") or {}
-        thumb = (yt.get("ai") or {}).get("file") or yt.get("file") or "output/thumbnail.jpg"
+        thumb = yt.get("file") or "output/thumbnail.jpg"  # (the one in use, and the one _thumbnail sends)
         token = _read("token.json", {})
         return {"items": items, "series_desc": (p.get("series_desc") or "").strip(),
                 "thumbnail": f"/files/{pid}/{urllib.parse.quote(thumb)}" if (d / thumb).is_file() else None,

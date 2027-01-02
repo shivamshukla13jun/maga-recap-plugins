@@ -38,6 +38,7 @@ yt.webbrowser.open = lambda url: opened.append(url) or True  # (the test is the 
 
 # ---- a project with a made video: 20 MB (three pieces of 8 MB), chapters, a thumbnail, three Shorts ----
 pid = store.create("Give My Regards to Black Jack", {**store.new_project_settings(), "orientation": "portrait", "shorts": 60})["id"]
+store.update(pid, lambda p: p["settings"].update(youtube_chapters=True))
 d = store.project_dir(pid)
 (d / "output" / "shorts").mkdir(parents=True, exist_ok=True)
 video = os.urandom(20 << 20)
@@ -129,6 +130,11 @@ desc = yt.plan(store.load(pid), yt._choice(pid))[0]["description"]
 check("description: the project's, with the chapter times, though 1.2.1's template was saved",
       desc.startswith("Doctors.\n\nChapter list:\n0:00 Ep.01 Night of the Intern\n\n#manhwa\n\nCopyright notice"), desc)
 
+store.update(pid, lambda p: p["settings"].update(youtube_chapters=False))
+desc = yt.plan(store.load(pid), yt._choice(pid))[0]["description"]
+check("no chapter list when the project wants none", "hapter list" not in desc and "0:00" not in desc
+      and desc.startswith("Doctors.\n\n#manhwa"), desc)
+
 # ---- what YouTube's search shows, for Search packaging ----
 from recap import seo, youtube  # noqa: E402
 market, problem = seo._evidence(store.load(pid))
@@ -151,6 +157,7 @@ store.update(pid, lambda p: (p["chapters"] or p["chapters"].append({"id": "c0001
                                                  "narration": "He works his first night shift.", "enabled": True,
                                                  "text": ""})))
 sent = []
+seo.searches = lambda p: []  # (nothing reaches YouTube)
 packed = youtube.suggest(store.load(pid), ask=lambda i, b: sent.append(b) or {
     "title": "T", "alternatives": ["A", "B", "C"], "pictures": [1],
     "marks": [{"kind": "label", "picture": 1, "who": "x", "where": "left", "text": "MC"}],
