@@ -1,6 +1,6 @@
 # Recap Studio's plugins
 
-The plugin list for [Recap Studio](https://github.com/iEatNoodlez/RecapStudio), made alongside the app. Recap Studio knows this list: **Settings → Manage plugins → Show the plugins** installs from it, and each file is checked against the SHA-256 in `index.json` first.
+The plugin list for [Recap Studio](https://github.com/shivamshukla13jun/manga-recap-studio), made alongside the app. Recap Studio knows this list: **Settings → Manage plugins → Show the plugins** installs from it, and each file is checked against the SHA-256 in `index.json` first.
 
 | Plugin | Type | What it does |
 |---|---|---|
@@ -15,7 +15,7 @@ The plugin list for [Recap Studio](https://github.com/iEatNoodlez/RecapStudio), 
 | **New chapters on a schedule** | Automation | Projects made from a site are checked for new chapters on the days and at the time you choose, through the sources you added yourself. Each project chooses: tell me, get them, or get them and recap them (just the new chapters, or the whole project). In Settings and Project settings. |
 | **Autopilot** | Automation | Sit back: on the days and at the time you choose, it reads a chart of your own sources (Popular, Trending), takes the series still coming out, gets their newest chapters into projects (new ones for series it hasn't seen) and makes the recaps, one after another, within the budget of chapters you set. A dry run shows what it would do. With Post to YouTube connected, the videos go up by themselves. On the home page, in the rail and in Settings. |
 | **When a video is done** | Automation | Once a project's video is made: copy it (with its subtitles, thumbnail and Shorts) to a folder, run a command of yours, and tell your phone through [ntfy](https://ntfy.sh) or a Discord or Slack webhook. It can also tell you when a recap stops to ask you something or fails. In Settings. |
-| **Post to YouTube** | Publishing | Posts a project's video to your channel (title, description, tags, chapters, thumbnail, and if you like its subtitles and a playlist) and its Shorts, all at once or one a day: when the video is made, or from Publish. Adds a Posting section to New project. Needs your own Google OAuth client: see the wiki's [walkthrough](https://github.com/iEatNoodlez/RecapStudio-Plugins/wiki/Connecting-your-YouTube-channel). |
+| **Post to YouTube** | Publishing | Posts a project's video to your channel (title, description, tags, chapters, thumbnail, and if you like its subtitles and a playlist) and its Shorts, all at once or one a day: when the video is made, or from Publish. Adds a Posting section to New project. Needs your own Google OAuth client: see the wiki's [walkthrough](https://github.com/shivamshukla13jun/maga-recap-plugins/wiki/Connecting-your-YouTube-channel). |
 | **Post to TikTok** | Publishing | Posts a project's video to your TikTok account, or its parts, Shorts or Advanced Cutting's pieces as a numbered series in order, joined by one hashtag (TikTok's API has no comments or playlists): when the video is made, or from Publish. Needs a TikTok developer app of your own (Settings says how); until TikTok audits it, only you see what it posts. |
 | **Branding** | Video addition | Your channel's logo in a corner of every video, and an intro and an outro (a clip or a picture) before and after each part. Set once in Settings; each project can leave either out. |
 | **Advanced Cutting** | Video tool | Cuts a finished video into pieces: by size (each under so many GB), by chapters (so many in each) or by length (so many hours), each starting where a chapter starts, with its own subtitles and YouTube chapter list. Nothing is encoded again, so a 25-hour video is cut in a few minutes. Into the project's output folder or a folder of yours (a NAS, say); on a server, each piece can also be saved from the page. From the Video stage (Cut the video…), or each time a project's video is made. |
@@ -38,7 +38,7 @@ The plugin list for [Recap Studio](https://github.com/iEatNoodlez/RecapStudio), 
   - **Narration**: recaps written and voiced in that language, whatever language the comic is in.
 - **File format addition**: a kind of file chapters can be imported from, wherever the app imports them (Import folder, files dropped on a project, the Watched folder).
 
-The docs are in the app's repository: [Plugins](https://github.com/iEatNoodlez/RecapStudio/blob/main/docs/plugins.md).
+The docs are in the app's repository: [Plugins](https://github.com/shivamshukla13jun/manga-recap-studio/blob/main/studio-app/docs/plugins.md).
 
 ## What goes on this list
 
@@ -53,7 +53,7 @@ The docs are in the app's repository: [Plugins](https://github.com/iEatNoodlez/R
 3. Run the tests against Recap Studio: `python tests/run.py --app <its folder>`, with the app's Python (see [tests/README.md](tests/README.md)). They also check that `index.json` was built.
 4. Commit `index.json` and `dist\` with the change.
 
-How plugins are written (what `setup(plugin)` and the page script are given, and the list's format) is in [docs/plugins.md](https://github.com/iEatNoodlez/RecapStudio/blob/main/docs/plugins.md#how-plugins-are-made) and, for sources, [docs/sources.md](https://github.com/iEatNoodlez/RecapStudio/blob/main/docs/sources.md#writing-a-plugin).
+How plugins are written (what `setup(plugin)` and the page script are given, and the list's format) is in [docs/plugins.md](https://github.com/shivamshukla13jun/manga-recap-studio/blob/main/studio-app/docs/plugins.md#how-plugins-are-made) and, for sources, [docs/sources.md](https://github.com/shivamshukla13jun/manga-recap-studio/blob/main/studio-app/docs/sources.md#writing-a-plugin).
 
 ## License
 
